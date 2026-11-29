@@ -15,6 +15,7 @@ crate-type = ["lib", "cdylib"]
 
 [dependencies]
 log = "0.4"
+portable-atomic = "1"
 thiserror = "2"
 rand = "0.8"
 
@@ -41,8 +42,7 @@ dynamic = ["cronet-sys/dynamic"]
 # Usage:
 #   CRONET_LIB_DIR=/path/to/libdir cargo build --no-default-features --features static-link
 #
-# On Android you additionally need ANDROID_NDK_HOME set (or NDK on PATH)
-# so the linker can find libc++_static.a.
+# Android requires a target linker from the NDK.
 static-link = ["cronet-sys/static-link"]
 
 # Convenience alias: use static-link on Android targets.

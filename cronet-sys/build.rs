@@ -26,7 +26,8 @@
 mod build_target;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Base URL for release downloads.
 #[cfg(any(feature = "download", feature = "download-static"))]
@@ -107,7 +108,6 @@ fn main() {
     for var in [
         "CRONET_LIB_DIR",
         "CARGO_CFG_TARGET_FEATURE",
-        "ANDROID_NDK_HOME",
         "CRONET_STATIC_NAME",
         "CRONET_DOWNLOAD_TAG",
         "CRONET_DOWNLOAD_ASSET",
@@ -306,57 +306,173 @@ fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Emit link directives for static linking.
-fn configure_static_link(downloaded: Option<&std::path::Path>) {
-    let lib_name = env::var("CRONET_STATIC_NAME").unwrap_or_else(|_| "cronet".to_string());
-
-    // Resolve the directory that holds `lib<name>.a`.
-    let lib_dir: Option<PathBuf> = if let Ok(dir) = env::var("CRONET_LIB_DIR") {
-        Some(PathBuf::from(dir))
-    } else if let Some(dl) =
-        downloaded.filter(|p| p.extension().is_some_and(|e| e == "a" || e == "lib"))
-    {
-        // Stage the downloaded archive as `lib<name>.a` in OUT_DIR so the
-        // linker's `-l<name>` finds it.
-        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-        let filename = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            format!("{lib_name}.lib")
-        } else {
-            format!("lib{lib_name}.a")
-        };
-        let staged = out_dir.join(filename);
-        std::fs::copy(dl, &staged).expect("stage downloaded static lib");
-        Some(out_dir)
-    } else {
-        None
+fn objcopy() -> Command {
+    let output = Command::new(env::var_os("RUSTC").expect("Cargo sets RUSTC"))
+        .args(["--print", "sysroot"])
+        .output()
+        .expect("locate the host Rust toolchain");
+    assert!(output.status.success(), "rustc --print sysroot failed");
+    let root = std::str::from_utf8(&output.stdout).expect("UTF-8 Rust toolchain path");
+    let root = Path::new(root.trim());
+    let bundled = root
+        .join("lib/rustlib")
+        .join(env::var_os("HOST").expect("Cargo sets HOST"))
+        .join("bin")
+        .join(format!("rust-objcopy{}", env::consts::EXE_SUFFIX));
+    if !bundled.is_file() {
+        return Command::new("llvm-objcopy");
+    }
+    // A direct cargo invocation (including cross containers) may not have
+    // rustup's loader path for the bundled tool's LLVM shared library.
+    let (var, dir) = match env::consts::OS {
+        "windows" => ("PATH", "bin"),
+        "macos" => ("DYLD_LIBRARY_PATH", "lib"),
+        _ => ("LD_LIBRARY_PATH", "lib"),
     };
+    let mut paths = vec![root.join(dir)];
+    if let Some(existing) = env::var_os(var) {
+        paths.extend(env::split_paths(&existing));
+    }
+    let mut command = Command::new(bundled);
+    command.env(var, env::join_paths(paths).expect("objcopy loader path"));
+    command
+}
 
+/// Let static glibc provide its public allocator and close entry points. The
+/// C++ operators and Cronet's internal allocator dispatch still live in the
+/// archive. The close and malloc_usable_size interposers need RTLD_NEXT, which
+/// cannot resolve libc in a static executable.
+fn stage_static_glibc_archive(source: &Path, staged: &Path) {
+    let mut cmd = objcopy();
+    for symbol in [
+        "aligned_alloc",
+        "calloc",
+        "cfree",
+        "close",
+        "free",
+        "malloc",
+        "malloc_usable_size",
+        "memalign",
+        "posix_memalign",
+        "pvalloc",
+        "realloc",
+        "valloc",
+    ] {
+        cmd.arg("--localize-symbol").arg(symbol);
+    }
+    copy_archive(cmd, source, staged);
+}
+
+#[cfg(feature = "static-link")]
+fn stage_android_archive(source: &Path, staged: &Path) {
+    use object::read::archive::ArchiveFile;
+    use std::collections::BTreeSet;
+
+    let bytes = std::fs::read(source).expect("read Android Cronet archive");
+    let archive = ArchiveFile::parse(&*bytes).expect("parse Android Cronet archive");
+    let mut wrappers = BTreeSet::new();
+    for entry in archive
+        .symbols()
+        .expect("read archive index")
+        .into_iter()
+        .flatten()
+    {
+        let entry = entry.expect("read archive symbol");
+        if let Some(name) = entry.name().strip_prefix(b"__wrap_") {
+            wrappers.insert(std::str::from_utf8(name).expect("UTF-8 linker wrapper name"));
+        }
+    }
+    if wrappers.is_empty() {
+        std::fs::copy(source, staged).expect("stage Android Cronet archive");
+        return;
+    }
+    // Apply Chromium's --wrap semantics inside the archive. The final Rust
+    // executable can use its own allocator and its own linker wrappers.
+    let mut cmd = objcopy();
+    for name in wrappers {
+        let wrapper = format!("cronet_sys_wrap_{name}");
+        for rename in [
+            format!("{name}={wrapper}"),
+            format!("__wrap_{name}={wrapper}"),
+            format!("__real_{name}={name}"),
+        ] {
+            cmd.arg("--redefine-sym").arg(rename);
+        }
+    }
+    copy_archive(cmd, source, staged);
+}
+
+fn copy_archive(mut cmd: Command, source: &Path, staged: &Path) {
+    let status = cmd
+        .arg(source)
+        .arg(staged)
+        .status()
+        .unwrap_or_else(|e| panic!("cronet-sys: failed to run {:?}: {e}", cmd.get_program()));
+    assert!(
+        status.success(),
+        "cronet-sys: failed to prepare static archive {}",
+        source.display()
+    );
+}
+
+/// Emit link directives for static linking.
+fn configure_static_link(downloaded: Option<&Path>) {
+    let lib_name = env::var("CRONET_STATIC_NAME").unwrap_or_else(|_| "cronet".to_string());
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
+        .unwrap_or_default()
+        .split(',')
+        .any(|feature| feature == "crt-static");
+    let filename = if target_env == "msvc" {
+        format!("{lib_name}.lib")
+    } else {
+        format!("lib{lib_name}.a")
+    };
+    let mut lib_dir = env::var_os("CRONET_LIB_DIR").map(PathBuf::from);
+    let mut link_name = lib_name.as_str();
+    let supplied = lib_dir.as_ref().map(|dir| dir.join(&filename));
+    let downloaded = downloaded.filter(|p| p.extension().is_some_and(|e| e == "a" || e == "lib"));
+    if let Some(source) = supplied.as_deref().or(downloaded) {
+        println!("cargo:rerun-if-changed={}", source.display());
+        let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        let prepare: Option<fn(&Path, &Path)> = match (target_os.as_str(), target_env.as_str()) {
+            ("linux", "gnu") if crt_static => Some(stage_static_glibc_archive),
+            #[cfg(feature = "static-link")]
+            ("android", _) => Some(stage_android_archive),
+            _ => None,
+        };
+        if let Some(prepare) = prepare {
+            // A consumer's -L path may also contain the original archive.
+            link_name = "cronet_sys_native";
+            let dir = out_dir.join("static");
+            std::fs::create_dir_all(&dir).expect("create static archive staging directory");
+            prepare(source, &dir.join(format!("lib{link_name}.a")));
+            lib_dir = Some(dir);
+        } else if supplied.is_none() {
+            let staged = out_dir.join(&filename);
+            if source != staged {
+                std::fs::copy(source, staged).expect("stage downloaded static lib");
+            }
+            lib_dir = Some(out_dir);
+        }
+    }
     if let Some(dir) = &lib_dir {
         println!("cargo:rustc-link-search=native={}", dir.display());
-        let filename = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-            format!("{lib_name}.lib")
-        } else {
-            format!("lib{lib_name}.a")
-        };
-        println!("cargo:rerun-if-changed={}", dir.join(filename).display());
     }
-    println!("cargo:rustc-link-lib=static={lib_name}");
+    println!("cargo:rustc-link-lib=static={link_name}");
 
     // Platform-specific runtime/system dependencies of libcronet.
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     match target_os.as_str() {
         "linux" => {
             // Chromium bundles its C++ runtime in the complete archive.
-            for lib in
-                build_target::linux_libraries(&env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default())
-            {
+            for lib in build_target::linux_libraries(&target_env) {
                 println!("cargo:rustc-link-lib={lib}");
             }
         }
         "windows" => {
             assert_eq!(
-                env::var("CARGO_CFG_TARGET_ENV").as_deref(),
-                Ok("msvc"),
+                target_env, "msvc",
                 "cronet-sys: Windows static archives require an MSVC target"
             );
             let flags = lib_dir
@@ -368,10 +484,6 @@ fn configure_static_link(downloaded: Option<&std::path::Path>) {
                 .expect("provide the link_flags.txt generated alongside cronet.lib");
             let libraries =
                 build_target::windows_libraries(&contents).expect("invalid Windows link_flags.txt");
-            let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
-                .unwrap_or_default()
-                .split(',')
-                .any(|feature| feature == "crt-static");
             build_target::validate_windows_crt(&libraries, crt_static)
                 .expect("Cronet and Rust must use matching Windows CRTs");
             for lib in libraries {
@@ -382,43 +494,21 @@ fn configure_static_link(downloaded: Option<&std::path::Path>) {
             println!("cargo:rustc-link-lib=framework=CFNetwork");
             println!("cargo:rustc-link-lib=framework=CoreFoundation");
             println!("cargo:rustc-link-lib=framework=Foundation");
-            let ui_framework = if target_os == "macos" { "AppKit" } else { "UIKit" };
+            let ui_framework = if target_os == "macos" {
+                "AppKit"
+            } else {
+                "UIKit"
+            };
             println!("cargo:rustc-link-lib=framework={ui_framework}");
             println!("cargo:rustc-link-lib=framework=Security");
             println!("cargo:rustc-link-lib=framework=SystemConfiguration");
         }
         "android" => {
-            // Statically link libc++ so the artifact doesn't depend on a
-            // specific NDK runtime version.
-            println!("cargo:rustc-link-lib=static=c++_static");
-            if let Ok(ndk_home) = env::var("ANDROID_NDK_HOME") {
-                let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-                let candidates: &[&str] = match arch.as_str() {
-                    "aarch64" => &["aarch64-linux-android"],
-                    "x86_64" => &["x86_64-linux-android"],
-                    "arm" => &["armv7a-linux-androideabi", "arm-linux-androideabi"],
-                    "x86" => &["i686-linux-android"],
-                    _ => &[],
-                };
-                let host = env::var("HOST").unwrap_or_default();
-                let prebuilt = if host.contains("windows") {
-                    "windows-x86_64"
-                } else if host.contains("apple") {
-                    "darwin-x86_64"
-                } else {
-                    "linux-x86_64"
-                };
-                let base = std::path::Path::new(&ndk_home)
-                    .join("toolchains/llvm/prebuilt")
-                    .join(prebuilt)
-                    .join("sysroot/usr/lib");
-                for c in candidates {
-                    let p = base.join(c);
-                    if p.exists() {
-                        println!("cargo:rustc-link-search=native={}", p.display());
-                        break;
-                    }
-                }
+            // Published archives bundle libc++. For custom archives the NDK
+            // linker can supply missing C++ symbols from its own sysroot.
+            println!("cargo:rustc-link-lib=static:-bundle=c++_static");
+            for lib in ["android", "log", "m", "dl"] {
+                println!("cargo:rustc-link-lib={lib}");
             }
         }
         _ => {}

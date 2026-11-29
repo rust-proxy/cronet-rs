@@ -19,6 +19,10 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             test: true
+          - os: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            crt: static
+            test: true
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             test: true
@@ -53,7 +57,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Match the Windows archive CRT
+      - name: Enable static CRT
         if: matrix.crt == 'static'
         run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
       - name: Check independent download feature stays offline
@@ -67,6 +71,9 @@ jobs:
       - name: Build with the default Windows target and CRT
         if: matrix.target == 'x86_64-pc-windows-msvc' && matrix.crt == 'dynamic'
         run: cargo build --workspace --locked --features static-link,download-static
+      - name: Run a fully static glibc consumer through engine shutdown
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.crt == 'static'
+        run: cargo run --locked --target ${{ matrix.target }} --features static-link,download-static --example engine_basic
       - name: Test native engine and build helpers
         if: matrix.test
         run: |
@@ -83,3 +90,27 @@ jobs:
             exit 1
           fi
           grep -F "SHA-256 mismatch" checksum-rejection.log
+
+  cross:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux-android
+            command: build
+          - target: mipsel-unknown-linux-musl
+            command: run
+            extra: -Zbuild-std=std,panic_abort
+    env:
+      CROSS_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_IMAGE: ghcr.io/cross-rs/mipsel-unknown-linux-musl:edge
+      CROSS_TARGET_X86_64_LINUX_ANDROID_IMAGE: ghcr.io/cross-rs/x86_64-linux-android:main
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Install cross
+        run: cargo install --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff cross
+      - name: Link the static Cronet consumer
+        run: cross ${{ matrix.command }} --locked --target ${{ matrix.target }} ${{ matrix.extra }} --features static-link,download-static --example engine_basic

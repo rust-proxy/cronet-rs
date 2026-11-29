@@ -29,7 +29,19 @@ Apple targets therefore switch to runtime loading only when `dynamic` is enabled
 which requires a shared library: macOS can dlopen a user-supplied dylib, while
 iOS/tvOS have no shared Cronet build.
 For automatic static linking, use `--features static-link,download-static`.
-Linux archives match the target's glibc or musl ABI. Windows requires MSVC.
+Linux archives match the target's glibc or musl ABI. With `+crt-static` on
+glibc, the build script prepares a private copy of the downloaded archive or
+the archive in `CRONET_LIB_DIR` so the executable uses glibc's allocator
+and `close`. This uses the Rust toolchain's
+`rust-objcopy` or, if unavailable, `llvm-objcopy` from `PATH`.
+
+The Android release archives include Chromium's static C++ runtime. Use the
+NDK target linker for Bionic and the Android system libraries. The build
+script applies the archive's `__wrap_*` hooks only to Cronet's own references,
+so consumers can link an executable or shared library without global linker
+flags. This uses the same objcopy tool as the static glibc build.
+
+Windows requires MSVC.
 Automatic downloads match Rust's CRT: the default uses the `/MD` archive and
 needs no extra `RUSTFLAGS`; `+crt-static` selects the `/MT` archive instead.
 Cronet itself remains statically linked in both cases. `/MD` uses the MSVC

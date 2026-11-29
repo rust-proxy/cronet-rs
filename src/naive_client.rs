@@ -4,8 +4,9 @@
 //! DNS resolution, connection pooling, and provides a dialer interface.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+use portable_atomic::{AtomicU64, Ordering};
 
 use crate::bidirectional::{BidirectionalConn, BidirectionalStreamEngine};
 use crate::engine::Engine;

@@ -26,6 +26,7 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 
 # Build-time downloader deps — only pulled in when the `download` feature is on.
 [build-dependencies]
+object = { version = "0.37", default-features = false, features = ["read_core", "archive"], optional = true }
 ureq = { version = "2", optional = true, features = ["socks-proxy"] }
 sha2 = { version = "0.10", optional = true }
 
@@ -37,7 +38,7 @@ default = []
 dynamic = []
 
 # Link libcronet at compile time (macOS/iOS/Android, also Linux/Windows).
-static-link = []
+static-link = ["dep:object"]
 
 # Opt-in: in build.rs, download the matching prebuilt libcronet for the target
 # from github.com/rust-proxy/cronet-binaries into OUT_DIR, verifying its
