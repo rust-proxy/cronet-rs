@@ -26,7 +26,7 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_
 
 # Build-time downloader deps — only pulled in when the `download` feature is on.
 [build-dependencies]
-object = { version = "0.37", default-features = false, features = ["read_core", "archive"], optional = true }
+object = { version = "0.41.0", default-features = false, features = ["read_core", "archive"], optional = true }
 ureq = { version = "2", optional = true, features = ["socks-proxy"] }
 sha2 = { version = "0.10", optional = true }
 
