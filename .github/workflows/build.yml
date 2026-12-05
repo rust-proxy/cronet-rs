@@ -1,4 +1,4 @@
-# CI for cronet-rs
+# CI for libcronet
 #
 # Downloads pre-built libcronet binaries from rust-proxy/cronet-binaries
 # releases and runs cargo build (and cargo test where feasible) across
@@ -114,7 +114,7 @@ jobs:
         run: |
           gh release download static-20261116.1 --repo rust-proxy/cronet-binaries \
             --pattern libcronet-linux-amd64.so --output "$CRONET_143_LIBRARY"
-          cargo test --locked -p cronet-sys --test dynamic_version -- --ignored
+          cargo test --locked -p libcronet-sys --test dynamic_version -- --ignored
 
   #############################################################################
   # Android — static-link mode (.a downloaded + NDK)

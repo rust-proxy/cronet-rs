@@ -1,4 +1,4 @@
-//! # cronet-rs
+//! # libcronet
 //!
 //! Rust bindings for Chromium Cronet (naiveproxy).
 //!
@@ -15,7 +15,7 @@
 //! | `static-link` | ❌ | macOS, iOS, Android, Linux, Windows | Link `libcronet.a` at compile time (default on Apple) |
 //! | `android-static` | ❌ | Android | Alias for `static-link` |
 //! | `download-static` | ❌ | static targets | Download and verify a static archive when the static backend is selected |
-//! | `download` | ❌ | all | Have `cronet-sys`'s build script download + SHA-256 verify a prebuilt `libcronet` for the target into `OUT_DIR` |
+//! | `download` | ❌ | all | Have `libcronet-sys`'s build script download + SHA-256 verify a prebuilt `libcronet` for the target into `OUT_DIR` |
 //!
 //! Desktop and Android builds load Cronet dynamically by default. Request `static-link` to
 //! embed it; `dynamic` wins over `static-link` on every target, so one feature combination
@@ -59,28 +59,28 @@
 //! name still drives SNI and certificate verification:
 //!
 //! ```rust,no_run
-//! use cronet_rs::naive_client::{NaiveClient, NaiveClientConfig};
+//! use libcronet::naive_client::{NaiveClient, NaiveClientConfig};
 //!
 //! let client = NaiveClient::new(NaiveClientConfig {
 //!     server_address: "proxy.example.com:443".to_string(),
 //!     host_resolver_rules: Some("MAP proxy.example.com 203.0.113.7".to_string()),
 //!     ..Default::default()
 //! })?;
-//! # Ok::<(), cronet_rs::error::CronetError>(())
+//! # Ok::<(), libcronet::error::CronetError>(())
 //! ```
 //!
 //! Rules are ignored for network-bound contexts.
 //!
 //! ```toml
 //! [dependencies]
-//! cronet-rs = { version = "0.1", default-features = false, features = ["static-link"] }
+//! libcronet = { version = "0.1", default-features = false, features = ["static-link"] }
 //! ```
 //!
 //! ## Quick Start (dynamic mode)
 //!
 //! ```rust,no_run
-//! use cronet_rs::naive_client::{NaiveClient, NaiveClientConfig};
-//! use cronet_rs::sys::load_library;
+//! use libcronet::naive_client::{NaiveClient, NaiveClientConfig};
+//! use libcronet::sys::load_library;
 //! use std::io::{Read, Write};
 //!
 //! unsafe { load_library("libcronet.so").unwrap(); }
@@ -107,7 +107,7 @@
 //!
 //! ```rust,no_run
 //! // Set: CRONET_LIB_DIR=/path/to/libcronet cargo build
-//! use cronet_rs::naive_client::{NaiveClient, NaiveClientConfig};
+//! use libcronet::naive_client::{NaiveClient, NaiveClientConfig};
 //! use std::io::{Read, Write};
 //!
 //! let mut client = NaiveClient::new(NaiveClientConfig {

@@ -2,7 +2,7 @@
 //!
 //! These tests do not require libcronet.
 
-use cronet_rs::error::{CronetError, CronetResult, ErrorCode, NetError};
+use libcronet::error::{CronetError, CronetResult, ErrorCode, NetError};
 
 #[test]
 fn test_cronet_result_conversion() {

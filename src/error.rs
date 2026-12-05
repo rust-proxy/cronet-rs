@@ -239,7 +239,7 @@ pub enum ErrorCode {
     ErrorOther = 11,
 }
 
-/// The main error type for cronet-rs operations.
+/// The main error type for libcronet operations.
 #[derive(Debug, thiserror::Error)]
 pub enum CronetError {
     /// Cronet API returned a non-success result code.

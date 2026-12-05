@@ -9,7 +9,7 @@
 
 use std::io::Cursor;
 
-use cronet_rs::padding::PaddingManager;
+use libcronet::padding::PaddingManager;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== NaiveProxy Padding Protocol Demo ===\n");

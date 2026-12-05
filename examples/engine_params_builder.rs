@@ -6,8 +6,8 @@
 //! Run:
 //!   cargo run --example engine_params_builder
 
-use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
-use cronet_rs::error::CronetResult;
+use libcronet::engine_params::{EngineParamsBuilder, HttpCacheMode};
+use libcronet::error::CronetResult;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== EngineParamsBuilder Examples ===\n");
@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let params = EngineParamsBuilder::new()
         .http2(true)
         .quic(false)
-        .user_agent("cronet-rs-h2/0.1")
+        .user_agent("libcronet-h2/0.1")
         .experimental_options(
             r#"{"HTTP2Options":{"session_max_recv_window_size":16777216,"initial_window_size":8388608}}"#,
         )
@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let params = EngineParamsBuilder::new()
         .http2(true)
         .brotli(true)
-        .user_agent("MyApp/1.0 cronet-rs")
+        .user_agent("MyApp/1.0 libcronet")
         .build()?;
     println!("Custom UA params: valid");
     drop(params);

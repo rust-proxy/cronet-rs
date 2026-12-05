@@ -3,8 +3,8 @@
 //! These tests validate configuration, error handling, and lifecycle
 //! logic that does NOT require a running libcronet.
 
-use cronet_rs::naive_client::{NaiveClient, NaiveClientConfig, QuicCongestionControl};
-use cronet_rs::error::CronetError;
+use libcronet::naive_client::{NaiveClient, NaiveClientConfig, QuicCongestionControl};
+use libcronet::error::CronetError;
 
 #[test]
 fn test_config_empty_server_address() {
@@ -105,7 +105,7 @@ fn test_dial_before_start_returns_error() {
 #[ignore = "requires libcronet shared library"]
 fn test_start_twice_rejected() {
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut client = NaiveClient::new(NaiveClientConfig {
         server_address: "example.com:443".into(),

@@ -1,4 +1,4 @@
-//! Build script for `cronet-sys`.
+//! Build script for `libcronet-sys`.
 //!
 //! Responsibilities:
 //!   1. (`download` feature) Fetch the matching prebuilt `libcronet` for the
@@ -208,7 +208,7 @@ fn maybe_download(_static_link: bool) -> Option<PathBuf> {
 fn maybe_download(static_link: bool) -> Option<PathBuf> {
     let asset = asset_name(static_link).unwrap_or_else(|| {
         panic!(
-            "cronet-sys: cannot determine prebuilt asset for target os={:?} arch={:?}; \
+            "libcronet-sys: cannot determine prebuilt asset for target os={:?} arch={:?}; \
              set CRONET_DOWNLOAD_ASSET explicitly",
             env::var("CARGO_CFG_TARGET_OS").unwrap_or_default(),
             env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default(),
@@ -242,7 +242,7 @@ fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
         .or_else(|| env::var(checksum_env).ok())
         .unwrap_or_else(|| {
             panic!(
-                "cronet-sys: no pinned SHA-256 for asset {asset:?} and \
+                "libcronet-sys: no pinned SHA-256 for asset {asset:?} and \
                  {checksum_env} is unset; refusing to use an unverified binary"
             )
         });
@@ -257,13 +257,13 @@ fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
     if let Ok(bytes) = std::fs::read(&dest)
         && sha256_hex(&bytes) == expected
     {
-        println!("cargo:warning=cronet-sys: using cached {asset}");
+        println!("cargo:warning=libcronet-sys: using cached {asset}");
         return dest;
     }
     // Missing, stale or corrupt cache entries must be downloaded and verified.
 
     let url = format!("{RELEASE_BASE}/{tag}/{asset}");
-    println!("cargo:warning=cronet-sys: downloading {url}");
+    println!("cargo:warning=libcronet-sys: downloading {url}");
 
     let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(true)
@@ -273,17 +273,17 @@ fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
     let resp = agent
         .get(&url)
         .call()
-        .unwrap_or_else(|e| panic!("cronet-sys: download of {url} failed: {e}"));
+        .unwrap_or_else(|e| panic!("libcronet-sys: download of {url} failed: {e}"));
 
     let mut bytes = Vec::new();
     resp.into_reader()
         .read_to_end(&mut bytes)
-        .unwrap_or_else(|e| panic!("cronet-sys: reading {url} failed: {e}"));
+        .unwrap_or_else(|e| panic!("libcronet-sys: reading {url} failed: {e}"));
 
     let got = sha256_hex(&bytes);
     assert_eq!(
         got, expected,
-        "cronet-sys: SHA-256 mismatch for {asset}\n  expected: {expected}\n  got:      {got}\n\
+        "libcronet-sys: SHA-256 mismatch for {asset}\n  expected: {expected}\n  got:      {got}\n\
          The upstream release may have changed; verify and update the pinned checksum."
     );
 
@@ -407,10 +407,10 @@ fn copy_archive(mut cmd: Command, source: &Path, staged: &Path) {
         .arg(source)
         .arg(staged)
         .status()
-        .unwrap_or_else(|e| panic!("cronet-sys: failed to run {:?}: {e}", cmd.get_program()));
+        .unwrap_or_else(|e| panic!("libcronet-sys: failed to run {:?}: {e}", cmd.get_program()));
     assert!(
         status.success(),
-        "cronet-sys: failed to prepare static archive {}",
+        "libcronet-sys: failed to prepare static archive {}",
         source.display()
     );
 }
@@ -473,7 +473,7 @@ fn configure_static_link(downloaded: Option<&Path>) {
         "windows" => {
             assert_eq!(
                 target_env, "msvc",
-                "cronet-sys: Windows static archives require an MSVC target"
+                "libcronet-sys: Windows static archives require an MSVC target"
             );
             let flags = lib_dir
                 .as_ref()

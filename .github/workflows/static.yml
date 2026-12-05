@@ -64,8 +64,8 @@ jobs:
         env:
           CRONET_DOWNLOAD_ASSET: intentionally-nonexistent-asset
         run: |
-          cargo check -p cronet-sys --locked --target ${{ matrix.target }} --features download-static
-          cargo check -p cronet-sys --locked --target ${{ matrix.target }} --features dynamic,static-link,download-static
+          cargo check -p libcronet-sys --locked --target ${{ matrix.target }} --features download-static
+          cargo check -p libcronet-sys --locked --target ${{ matrix.target }} --features dynamic,static-link,download-static
       - name: Download, verify and link static archive
         run: cargo build --workspace --locked --target ${{ matrix.target }} --features static-link,download-static
       - name: Build with the default Windows target and CRT
@@ -78,7 +78,7 @@ jobs:
         if: matrix.test
         run: |
           cargo test --workspace --locked --target ${{ matrix.target }} --features static-link,download-static --lib -- --include-ignored
-          cargo test -p cronet-sys --locked --target ${{ matrix.target }} --features static-link,download-static --test build_target
+          cargo test -p libcronet-sys --locked --target ${{ matrix.target }} --features static-link,download-static --test build_target
       - name: Test HTTP/2 and HTTP/3 tunnel lifecycles (static)
         if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.crt != 'static'
         run: |
@@ -90,7 +90,7 @@ jobs:
           CRONET_DOWNLOAD_ASSET: SHA256SUMS
           CRONET_DOWNLOAD_SHA256: '0000000000000000000000000000000000000000000000000000000000000000'
         run: |
-          if cargo check -p cronet-sys --locked --target ${{ matrix.target }} --features static-link,download-static > checksum-rejection.log 2>&1; then
+          if cargo check -p libcronet-sys --locked --target ${{ matrix.target }} --features static-link,download-static > checksum-rejection.log 2>&1; then
             echo "Build unexpectedly accepted the incorrect checksum"
             exit 1
           fi

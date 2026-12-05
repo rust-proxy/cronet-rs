@@ -1,11 +1,11 @@
-//! Error handling patterns for cronet-rs.
+//! Error handling patterns for libcronet.
 //!
 //! Demonstrates usage of CronetError, NetError, and CronetResult types.
 //!
 //! Run:
 //!   cargo run --example error_handling
 
-use cronet_rs::error::{CronetError, CronetResult, ErrorCode, NetError};
+use libcronet::error::{CronetError, CronetResult, ErrorCode, NetError};
 
 fn main() {
     println!("=== Cronet Error Handling Patterns ===\n");

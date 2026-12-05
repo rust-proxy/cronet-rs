@@ -15,8 +15,8 @@
 use std::path::PathBuf;
 use std::sync::Once;
 
-use cronet_rs::Engine;
-use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
+use libcronet::Engine;
+use libcronet::engine_params::{EngineParamsBuilder, HttpCacheMode};
 
 /// Root `dylibs/` tree. The real DLL lives at `dylibs/windows-amd64/libcronet.dll`;
 /// we hand the *root* to `load_library` so the recursive platform-best-match
@@ -33,7 +33,7 @@ static LOAD: Once = Once::new();
 /// `load_library` stores the handle in a process-global `OnceLock`, so this is
 /// safe to call from every test; only the first call actually loads.
 fn ensure_loaded() -> bool {
-    if cronet_rs::sys::STATIC_LINKED {
+    if libcronet::sys::STATIC_LINKED {
         return false;
     }
     let path = match std::env::var_os("CRONET_154_LIBRARY") {
@@ -48,7 +48,7 @@ fn ensure_loaded() -> bool {
             root
         }
     };
-    LOAD.call_once(|| unsafe { cronet_rs::sys::load_library(path.to_str().unwrap()).unwrap() });
+    LOAD.call_once(|| unsafe { libcronet::sys::load_library(path.to_str().unwrap()).unwrap() });
     true
 }
 
@@ -93,7 +93,7 @@ fn real_engine_lifecycle() {
 
 #[test]
 fn failed_client_start_can_be_retried() {
-    use cronet_rs::{CronetError, NaiveClient, NaiveClientConfig};
+    use libcronet::{CronetError, NaiveClient, NaiveClientConfig};
     if !ensure_loaded() {
         return;
     }
@@ -150,7 +150,7 @@ fn real_bidirectional_stream_create_destroy() {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use cronet_rs::bidirectional::BidirectionalStreamCallback;
+    use libcronet::bidirectional::BidirectionalStreamCallback;
 
     if !ensure_loaded() {
         return;

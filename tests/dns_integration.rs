@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use cronet_rs::dns::{DnsConfig, build_dns_response, create_naive_dns_resolver, parse_dns_query};
+use libcronet::dns::{DnsConfig, build_dns_response, create_naive_dns_resolver, parse_dns_query};
 
 /// Build a raw DNS A-record query.
 fn build_a_query(name: &str) -> Vec<u8> {

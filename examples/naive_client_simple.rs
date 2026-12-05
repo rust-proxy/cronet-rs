@@ -20,7 +20,7 @@
 use std::env;
 use std::io::{Read, Write};
 
-use cronet_rs::naive_client::{NaiveClient, NaiveClientConfig};
+use libcronet::naive_client::{NaiveClient, NaiveClientConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load a local `.env` (searches the current dir and its ancestors), so
@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load the Cronet shared library (no-op in static-link mode)
     unsafe {
-        cronet_rs::sys::load_library("dylibs")?;
+        libcronet::sys::load_library("dylibs")?;
     }
 
     // Read config from environment
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         password,
         concurrency: 2,
         quic_enabled,
-        extra_headers: [("X-Custom".into(), "cronet-rs".into())].into(),
+        extra_headers: [("X-Custom".into(), "libcronet".into())].into(),
         ..Default::default()
     };
 

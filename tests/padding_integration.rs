@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 
-use cronet_rs::padding::PaddingManager;
+use libcronet::padding::PaddingManager;
 
 #[test]
 fn padding_only_frames_do_not_end_the_stream() {

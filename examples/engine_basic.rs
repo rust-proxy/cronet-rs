@@ -13,19 +13,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // In dynamic mode we must load the library first.
     // In static-link mode load_library is a no-op.
     unsafe {
-        cronet_rs::sys::load_library("dylibs")?;
+        libcronet::sys::load_library("dylibs")?;
     }
 
     // --- Create engine ---
-    let mut engine = cronet_rs::Engine::new();
+    let mut engine = libcronet::Engine::new();
     println!("Engine created");
 
     // --- Build params ---
-    use cronet_rs::EngineParamsBuilder;
+    use libcronet::EngineParamsBuilder;
     let mut params = EngineParamsBuilder::new()
         .http2(true)
         .brotli(true)
-        .user_agent("cronet-rs/0.1.0")
+        .user_agent("libcronet/0.1.0")
         .experimental_options(r#"{"HTTP2Options":{"session_max_recv_window_size":8388608}}"#)
         .build()?;
 

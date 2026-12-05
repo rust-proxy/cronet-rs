@@ -9,7 +9,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use cronet_rs::dns::{create_naive_dns_resolver, DnsConfig};
+use libcronet::dns::{create_naive_dns_resolver, DnsConfig};
 
 /// Build a raw DNS A-record query for testing.
 fn build_a_query(name: &str) -> Vec<u8> {
@@ -36,7 +36,7 @@ fn main() {
 
     // --- 1. DNS query parsing ---
     let query = build_a_query("example.com");
-    let parsed = cronet_rs::dns::parse_dns_query(&query);
+    let parsed = libcronet::dns::parse_dns_query(&query);
     match parsed {
         Some((id, qname, qtype)) => {
             println!("Parsed DNS query: id=0x{:04x}, name={}, qtype={}",
@@ -50,7 +50,7 @@ fn main() {
         IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
         IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35)),
     ];
-    let response = cronet_rs::dns::build_dns_response(0x1234, "example.com", 1, &ips);
+    let response = libcronet::dns::build_dns_response(0x1234, "example.com", 1, &ips);
     println!("\nSynthetic A response ({} bytes): header id=0x{:04x}{:04x}, ancount={}",
         response.len(),
         u16::from_be_bytes([response[0], response[1]]),
@@ -62,7 +62,7 @@ fn main() {
     let ipv6s = vec![
         IpAddr::V6(Ipv6Addr::new(0x2606, 0x2800, 0x220, 0x1, 0x248, 0x1893, 0x25c8, 0x1946)),
     ];
-    let resp6 = cronet_rs::dns::build_dns_response(0x5678, "example.com", 28, &ipv6s);
+    let resp6 = libcronet::dns::build_dns_response(0x5678, "example.com", 28, &ipv6s);
     println!("Synthetic AAAA response: {} bytes, ancount={}",
         resp6.len(),
         u16::from_be_bytes([resp6[6], resp6[7]]),

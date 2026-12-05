@@ -1,10 +1,10 @@
 [package]
-name = "cronet-sys"
+name = "libcronet-sys"
 version = "0.1.0"
 edition = "2024"
 description = "Low-level FFI bindings to Chromium Cronet (libcronet), with optional prebuilt-binary download."
 license = "MIT"
-repository = "https://github.com/Itsusinn/cronet-rs"
+repository = "https://github.com/rust-proxy/cronet-rs"
 # Marks this as the single crate in the dependency graph that owns the native
 # `cronet` library. Lets downstream `-sys` consumers pass metadata via DEP_CRONET_*.
 links = "cronet"

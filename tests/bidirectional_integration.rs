@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use cronet_rs::bidirectional::{BidirectionalStreamCallback, BidirectionalStreamEngine};
-use cronet_rs::error::{CronetError, NetError};
+use libcronet::bidirectional::{BidirectionalStreamCallback, BidirectionalStreamEngine};
+use libcronet::error::{CronetError, NetError};
 
 /// A mock callback for testing the trait.
 #[derive(Default)]

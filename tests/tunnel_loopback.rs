@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use cronet_rs::{BidirectionalConn, CronetError, NaiveClient, NaiveClientConfig};
+use libcronet::{BidirectionalConn, CronetError, NaiveClient, NaiveClientConfig};
 
 #[test]
 #[ignore = "run through the HTTP/2 or HTTP/3 loopback fixture"]
@@ -26,9 +26,9 @@ fn connect_lifecycle() {
 }
 
 fn exercise_tunnels() {
-    if !cronet_rs::sys::STATIC_LINKED {
+    if !libcronet::sys::STATIC_LINKED {
         let path = std::env::var("CRONET_154_LIBRARY").expect("path to the native library");
-        unsafe { cronet_rs::sys::load_library(&path) }.unwrap();
+        unsafe { libcronet::sys::load_library(&path) }.unwrap();
     }
     let address = format!("127.0.0.1:{}", std::env::var("CRONET_TEST_PORT").unwrap());
     let protocol = std::env::var("CRONET_TEST_PROTOCOL").unwrap();

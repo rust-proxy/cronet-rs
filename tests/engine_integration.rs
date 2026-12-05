@@ -11,8 +11,8 @@
 //! NOTE: In dynamic mode even EngineParams::new() calls FFI (dlopen),
 //! so all tests creating Engine/EngineParams require libcronet.
 
-use cronet_rs::engine::{Dialer, UdpDialer};
-use cronet_rs::engine_params::HttpCacheMode;
+use libcronet::engine::{Dialer, UdpDialer};
+use libcronet::engine_params::HttpCacheMode;
 
 // ---------------------------------------------------------------------------
 // Tests that don't need libcronet (pure Rust type checks)
@@ -43,9 +43,9 @@ fn test_dialer_type_is_send() {
 #[ignore = "requires libcronet shared library; set CRONET_LIB_DIR or LD_LIBRARY_PATH"]
 fn test_builder_default() {
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
-    let mut params = cronet_rs::engine_params::EngineParamsBuilder::new()
+    let mut params = libcronet::engine_params::EngineParamsBuilder::new()
         .build()
         .unwrap();
     params.destroy();
@@ -55,9 +55,9 @@ fn test_builder_default() {
 #[ignore = "requires libcronet shared library"]
 fn test_builder_with_quic() {
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
-    let mut params = cronet_rs::engine_params::EngineParamsBuilder::new()
+    let mut params = libcronet::engine_params::EngineParamsBuilder::new()
         .quic(true)
         .http2(false)
         .build()
@@ -68,15 +68,15 @@ fn test_builder_with_quic() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_builder_with_all_options() {
-    use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
+    use libcronet::engine_params::{EngineParamsBuilder, HttpCacheMode};
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut params = EngineParamsBuilder::new()
         .quic(true)
         .http2(true)
         .brotli(true)
-        .user_agent("cronet-rs-test/0.1")
+        .user_agent("libcronet-test/0.1")
         .experimental_options(r#"{"QUIC":{"connection_options":"TBBR"}}"#)
         .http_cache_mode(HttpCacheMode::InMemory)
         .http_cache_max_size(50_000_000)
@@ -88,9 +88,9 @@ fn test_builder_with_all_options() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_builder_cache_disk() {
-    use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
+    use libcronet::engine_params::{EngineParamsBuilder, HttpCacheMode};
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut params = EngineParamsBuilder::new()
         .http2(true)
@@ -104,9 +104,9 @@ fn test_builder_cache_disk() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_builder_custom_user_agent() {
-    use cronet_rs::engine_params::EngineParamsBuilder;
+    use libcronet::engine_params::EngineParamsBuilder;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut params = EngineParamsBuilder::new()
         .user_agent("TestApp/1.0")
@@ -118,9 +118,9 @@ fn test_builder_custom_user_agent() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_engine_params_drop_safety() {
-    use cronet_rs::engine_params::EngineParamsBuilder;
+    use libcronet::engine_params::EngineParamsBuilder;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let params = EngineParamsBuilder::new().build().unwrap();
     drop(params);
@@ -129,9 +129,9 @@ fn test_engine_params_drop_safety() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_engine_params_double_destroy() {
-    use cronet_rs::engine_params::EngineParamsBuilder;
+    use libcronet::engine_params::EngineParamsBuilder;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut params = EngineParamsBuilder::new().build().unwrap();
     params.destroy();
@@ -141,10 +141,10 @@ fn test_engine_params_double_destroy() {
 #[test]
 #[ignore = "requires libcronet shared library; set CRONET_LIB_DIR or LD_LIBRARY_PATH"]
 fn test_engine_lifecycle_dynamic() {
-    use cronet_rs::Engine;
-    use cronet_rs::engine_params::EngineParamsBuilder;
+    use libcronet::Engine;
+    use libcronet::engine_params::EngineParamsBuilder;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut engine = Engine::new();
     let mut params = EngineParamsBuilder::new().http2(true).build().unwrap();
@@ -162,9 +162,9 @@ fn test_engine_lifecycle_dynamic() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_engine_version_string() {
-    use cronet_rs::Engine;
+    use libcronet::Engine;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let engine = Engine::new();
     let version = engine.version();
@@ -178,9 +178,9 @@ fn test_engine_version_string() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_engine_default_user_agent() {
-    use cronet_rs::Engine;
+    use libcronet::Engine;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let engine = Engine::new();
     let ua = engine.default_user_agent();
@@ -195,9 +195,9 @@ fn test_engine_default_user_agent() {
 #[test]
 #[ignore = "requires libcronet shared library"]
 fn test_set_dialer_disable() {
-    use cronet_rs::Engine;
+    use libcronet::Engine;
     unsafe {
-        cronet_rs::sys::load_library("libcronet.so.119").unwrap();
+        libcronet::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut engine = Engine::new();
     engine.set_dialer(None);

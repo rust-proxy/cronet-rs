@@ -174,7 +174,7 @@ pub unsafe fn load_downloaded_library() -> Result<(), Box<dyn std::error::Error>
     #[cfg(not(cronet_static_link))]
     match downloaded_library_path() {
         Some(path) => unsafe { load_library(path) },
-        None => Err("cronet-sys was built without the `download` feature; \
+        None => Err("libcronet-sys was built without the `download` feature; \
                      no prebuilt library path is available"
             .into()),
     }

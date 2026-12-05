@@ -64,31 +64,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cronet-rs"
-version = "0.1.0"
-dependencies = [
- "cronet-sys",
- "dotenvy",
- "log",
- "portable-atomic",
- "rand",
- "thiserror",
-]
-
-[[package]]
-name = "cronet-sys"
-version = "0.1.0"
-dependencies = [
- "libc",
- "libloading",
- "object",
- "same-file",
- "sha2",
- "ureq",
- "windows-sys",
-]
-
-[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -279,6 +254,31 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libcronet"
+version = "0.1.0"
+dependencies = [
+ "dotenvy",
+ "libcronet-sys",
+ "log",
+ "portable-atomic",
+ "rand",
+ "thiserror",
+]
+
+[[package]]
+name = "libcronet-sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading",
+ "object",
+ "same-file",
+ "sha2",
+ "ureq",
+ "windows-sys",
+]
 
 [[package]]
 name = "libloading"

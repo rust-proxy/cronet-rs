@@ -1,8 +1,8 @@
-# cronet-sys
+# libcronet-sys
 
 Low-level FFI bindings to Chromium **Cronet** (`libcronet`), as used by
 [naiveproxy](https://github.com/klzgrad/naiveproxy). This is the unsafe `-sys`
-layer under [`cronet-rs`](https://crates.io/crates/cronet-rs); most users want
+layer under [`libcronet`](https://crates.io/crates/libcronet); most users want
 the high-level crate.
 
 These bindings use the SagerNet Chromium 154.0.8037.49 dialer ABI. Load a matching shared library or supply the matching static archive. Dynamic loading reports incompatible versions before registering callbacks.
@@ -88,5 +88,5 @@ A mismatch fails the build; update the release tag and checksum table together
 when intentionally adopting a new build. Environment checksums apply only to
 assets without a pinned entry.
 
-[`load_downloaded_library()`]: https://docs.rs/cronet-sys
-[`downloaded_library_path()`]: https://docs.rs/cronet-sys
+[`load_downloaded_library()`]: https://docs.rs/libcronet-sys
+[`downloaded_library_path()`]: https://docs.rs/libcronet-sys
