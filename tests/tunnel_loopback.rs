@@ -2,6 +2,7 @@
 //! `uv run tests/fixtures/tunnel-http3.py`. Set CRONET_154_LIBRARY for a
 //! dynamic build, or pass `--features static-link` for a configured static build.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::mpsc;
 use std::thread;
@@ -36,37 +37,31 @@ fn exercise_tunnels() {
         "h3" => true,
         other => panic!("unexpected test protocol {other:?}"),
     };
-    let mut client = NaiveClient::new(NaiveClientConfig {
+    let config = NaiveClientConfig {
         server_address: address.clone(),
         server_name: Some(address.clone()),
         trusted_root_certificates: Some(std::env::var("CRONET_TEST_CA").unwrap()),
         quic_enabled,
         ..Default::default()
-    })
-    .unwrap();
+    };
+    let mut client = NaiveClient::new(config.clone()).unwrap();
     client.start().unwrap();
 
-    {
-        let mut conn = BidirectionalConn::new(&client.engine().unwrap().stream_engine());
-        let mut headers = std::collections::HashMap::new();
-        if quic_enabled {
-            // NaiveClient::dial sets this for CONNECT. This raw GET needs it too.
-            headers.insert("-force-quic".into(), "true".into());
-        }
-        conn.start(
-            "GET",
-            &format!("https://{address}/status"),
-            &headers,
-            0,
-            true,
-        )
+    let response = get_status(&client, &address, &protocol);
+    if !quic_enabled {
+        assert_windows(&response, 128 << 20, 64 << 20);
+        let mut custom = NaiveClient::new(NaiveClientConfig {
+            receive_window: 32 << 20,
+            ..config
+        })
         .unwrap();
-        let response = conn.wait_for_headers().unwrap();
-        assert_eq!(response[":status"], "200");
-        assert_eq!(response["x-loopback-alpn"], protocol);
-        let mut body = String::new();
-        conn.read_to_string(&mut body).unwrap();
-        assert_eq!(body, "local response");
+        custom.start().unwrap();
+        assert_windows(
+            &get_status(&custom, &address, &protocol),
+            32 << 20,
+            16 << 20,
+        );
+        custom.close().unwrap();
     }
 
     {
@@ -130,4 +125,33 @@ fn exercise_tunnels() {
     }
     client.close().unwrap();
     client.close().unwrap();
+}
+
+fn get_status(client: &NaiveClient, address: &str, protocol: &str) -> HashMap<String, String> {
+    let mut conn = BidirectionalConn::new(&client.engine().unwrap().stream_engine());
+    let mut headers = HashMap::new();
+    if protocol == "h3" {
+        // NaiveClient::dial sets this for CONNECT. This raw GET needs it too.
+        headers.insert("-force-quic".into(), "true".into());
+    }
+    conn.start(
+        "GET",
+        &format!("https://{address}/status"),
+        &headers,
+        0,
+        true,
+    )
+    .unwrap();
+    let response = conn.wait_for_headers().unwrap();
+    assert_eq!(response[":status"], "200");
+    assert_eq!(response["x-loopback-alpn"], protocol);
+    let mut body = String::new();
+    conn.read_to_string(&mut body).unwrap();
+    assert_eq!(body, "local response");
+    response
+}
+
+fn assert_windows(headers: &HashMap<String, String>, connection: u32, stream: u32) {
+    assert_eq!(headers["x-connection-window"], connection.to_string());
+    assert_eq!(headers["x-stream-window"], stream.to_string());
 }

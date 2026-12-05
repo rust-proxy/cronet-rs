@@ -51,7 +51,9 @@ pub struct NaiveClientConfig {
     pub concurrency: u32,
     /// Custom extra headers.
     pub extra_headers: HashMap<String, String>,
-    /// Receive window size in bytes (0 = default).
+    /// Receive window size in bytes (0 = client default).
+    /// For HTTP/2 this is the connection window, from 65,535 to 2,147,483,647
+    /// bytes. Zero selects 128 MiB. Each stream starts with half that window.
     pub receive_window: u64,
     /// QUIC session receive window size.
     pub quic_session_receive_window: u64,
@@ -123,6 +125,16 @@ impl NaiveClient {
     pub fn new(config: NaiveClientConfig) -> std::result::Result<Self, CronetError> {
         if config.server_address.is_empty() {
             return Err(CronetError::Config("server_address is required".into()));
+        }
+        // HTTP/2 connections start with 65,535 bytes and can only grow via
+        // WINDOW_UPDATE. Cronet reads the configured size as a signed int.
+        if !config.quic_enabled
+            && config.receive_window != 0
+            && !(65_535..=i32::MAX as u64).contains(&config.receive_window)
+        {
+            return Err(CronetError::Config(
+                "HTTP/2 receive_window must be 0 or between 65535 and 2147483647 bytes".into(),
+            ));
         }
         if let Some(rules) = &config.host_resolver_rules {
             if rules.trim().is_empty() {
@@ -315,9 +327,7 @@ impl Drop for NaiveClient {
     }
 }
 
-/// Build Cronet's experimental-options JSON: the QUIC/SPDY tuning block plus,
-/// when configured, `HostResolverRules`. That is Cronet's actual key; there is
-/// no `dns_config` variant.
+/// Build Cronet's experimental options for the selected transport and optional host resolver rules.
 fn experimental_options_json(config: &NaiveClientConfig) -> String {
     let mut exp_opts = Vec::new();
     if config.quic_enabled {
@@ -338,15 +348,14 @@ fn experimental_options_json(config: &NaiveClientConfig) -> String {
             session_win,
         ));
     } else {
-        let recv_win = if config.receive_window > 0 {
+        let session_window = if config.receive_window > 0 {
             config.receive_window
         } else {
             128 * 1024 * 1024
         };
-        let header_table_size = recv_win / 2;
+        let stream_window = session_window / 2;
         exp_opts.push(format!(
-            r#""SPDY":{{"recv_window_size":{},"header_table_size":{}}}"#,
-            recv_win, header_table_size,
+            r#""HTTP2Options":{{"session_max_recv_window_size":{session_window},"initial_window_size":{stream_window}}}"#,
         ));
     }
 
@@ -459,7 +468,7 @@ mod tests {
             "{json}"
         );
         // The JSON tuning block must survive the extra option.
-        assert!(json.contains(r#""SPDY":"#), "{json}");
+        assert!(json.contains(r#""HTTP2Options":"#), "{json}");
         assert!(!json.contains("dns_config"), "{json}");
     }
 
@@ -486,6 +495,24 @@ mod tests {
                 ..Default::default()
             };
             assert!(NaiveClient::new(config).is_err(), "{rules:?}");
+        }
+    }
+
+    #[test]
+    fn http2_receive_window_bounds() {
+        for (window, valid) in [
+            (0, true),
+            (65_534, false),
+            (65_535, true),
+            (i32::MAX as u64, true),
+            (i32::MAX as u64 + 1, false),
+        ] {
+            let config = NaiveClientConfig {
+                server_address: "localhost:443".into(),
+                receive_window: window,
+                ..Default::default()
+            };
+            assert_eq!(NaiveClient::new(config).is_ok(), valid, "window {window}");
         }
     }
 }

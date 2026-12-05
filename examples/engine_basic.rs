@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .http2(true)
         .brotli(true)
         .user_agent("cronet-rs/0.1.0")
-        .experimental_options(r#"{"SPDY":{"recv_window_size":8388608}}"#)
+        .experimental_options(r#"{"HTTP2Options":{"session_max_recv_window_size":8388608}}"#)
         .build()?;
 
     // --- Start engine ---

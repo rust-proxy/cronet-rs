@@ -34,7 +34,14 @@ const server = createSecureServer({ key, cert });
 server.on("stream", (stream, headers) => {
     const authority = headers[":authority"];
     if (headers[":method"] === "GET" && headers[":path"] === "/status") {
-        stream.respond({ ":status": 200, "x-loopback-alpn": stream.session.alpnProtocol });
+        const session = stream.session;
+        // This is the first request on a fresh connection, before any response DATA.
+        stream.respond({
+            ":status": 200,
+            "x-loopback-alpn": session.alpnProtocol,
+            "x-connection-window": String(session.state.remoteWindowSize),
+            "x-stream-window": String(session.remoteSettings.initialWindowSize),
+        });
         stream.end("local response");
     } else if (headers[":method"] === "CONNECT" && authority === "echo.test:443") {
         stream.respond({ ":status": 200 });

@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .quic(false)
         .user_agent("cronet-rs-h2/0.1")
         .experimental_options(
-            r#"{"SPDY":{"recv_window_size":16777216,"header_table_size":8388608}}"#,
+            r#"{"HTTP2Options":{"session_max_recv_window_size":16777216,"initial_window_size":8388608}}"#,
         )
         .build()?;
     println!("HTTP/2 params: valid");
