@@ -230,6 +230,7 @@ mod static_tests {
 #[cfg(all(test, not(cronet_static_link), not(feature = "download")))]
 mod dynamic_tests {
     #[test]
+    #[cfg_attr(miri, ignore = "requires the native dynamic loader")]
     fn dynamic_backend_uses_runtime_library_without_static_download() {
         assert!(super::downloaded_library_path().is_none());
         assert!(unsafe { super::load_library("/nonexistent/cronet-library") }.is_err());

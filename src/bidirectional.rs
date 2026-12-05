@@ -859,6 +859,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn response_headers_outlive_the_native_buffer() {
+        let headers = {
+            let value = CString::new("200").unwrap();
+            let entry = sys::RawBidirectionalStreamHeader {
+                key: c":status".as_ptr(),
+                value: value.as_ptr(),
+            };
+            let array = sys::RawBidirectionalStreamHeaderArray {
+                count: 1,
+                capacity: 1,
+                headers: &entry,
+            };
+            // The native callback only lends the array and its strings for this call.
+            unsafe { headers_to_map(&array) }
+        };
+        assert_eq!(headers[":status"], "200");
+    }
+
+    #[test]
     fn deliver_completed_read_before_the_terminal_event() {
         let mut read = Operation::Completed(7);
         let terminal = Some(Terminal::Failed(-2));
