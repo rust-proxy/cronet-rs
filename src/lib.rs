@@ -74,7 +74,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! libcronet = { version = "0.1", default-features = false, features = ["static-link"] }
+//! libcronet = { version = "0.2", default-features = false, features = ["static-link"] }
 //! ```
 //!
 //! ## Quick Start (dynamic mode)

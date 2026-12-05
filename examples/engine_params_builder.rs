@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let params = EngineParamsBuilder::new()
         .http2(true)
         .quic(false)
-        .user_agent("libcronet-h2/0.1")
+        .user_agent("libcronet-h2/0.2")
         .experimental_options(
             r#"{"HTTP2Options":{"session_max_recv_window_size":16777216,"initial_window_size":8388608}}"#,
         )

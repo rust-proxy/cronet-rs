@@ -8,15 +8,15 @@ Wind and ClashRS use libcronet in production.
 
 | Crate | Use it for | Reference |
 | --- | --- | --- |
-| [`libcronet`](https://crates.io/crates/libcronet) | Opening tunnels with `NaiveClient` or configuring Cronet directly with `Engine` | [Rust API](https://docs.rs/libcronet/0.1.0/libcronet/) |
-| [`libcronet-sys`](https://crates.io/crates/libcronet-sys) | Calling the unsafe C API and resolving the native library | [FFI API](https://docs.rs/libcronet-sys/0.1.0/libcronet_sys/) |
+| [`libcronet`](https://crates.io/crates/libcronet) | Opening tunnels with `NaiveClient` or configuring Cronet directly with `Engine` | [Rust API](https://docs.rs/libcronet/0.2.0/libcronet/) |
+| [`libcronet-sys`](https://crates.io/crates/libcronet-sys) | Calling the unsafe C API and resolving the native library | [FFI API](https://docs.rs/libcronet-sys/0.2.0/libcronet_sys/) |
 
 ## Open a tunnel
 
 On Linux or Windows, run this in a Rust binary project. The `download` feature fetches the matching native library at build time and verifies its SHA-256 checksum.
 
 ```sh
-cargo add libcronet@0.1.0 --features download
+cargo add libcronet@0.2.0 --features download
 ```
 
 Save the following as `src/main.rs`. Set `NAIVE_PROXY` to your proxy's TLS address in `host:port` form and run `cargo run`. If the proxy requires authentication, set `NAIVE_USERNAME` and `NAIVE_PASSWORD`. If it uses a private CA, set `NAIVE_CA_FILE` to the path of its PEM certificate. The example opens a tunnel to `example.com:80`, sends an HTTP request, and prints the destination's status line.
@@ -60,7 +60,7 @@ The client uses HTTP/2 by default. Set `quic_enabled: true` in `NaiveClientConfi
 
 ## Tokio I/O
 
-To use the development version from a local checkout, enable `libcronet`'s `tokio` feature and Tokio's `io-util` feature in your application. Inside an async function, dial with a started `NaiveClient`:
+With version 0.2, enable `libcronet`'s `tokio` feature and Tokio's `io-util` feature in your application. Inside an async function, dial with a started `NaiveClient`:
 
 ```rust
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -79,7 +79,7 @@ The tunnel borrows the client. Cronet callbacks wake the waiting task directly. 
 Linux, Windows, and Android load a shared library by default. Apple targets link statically by default. To embed Cronet using a verified prebuilt archive, use this dependency configuration:
 
 ```sh
-cargo add libcronet@0.1.0 --features static-link,download-static
+cargo add libcronet@0.2.0 --features static-link,download-static
 ```
 
 If both `dynamic` and `static-link` are enabled, `dynamic` wins. Windows static builds require MSVC, and Android static builds require the NDK target linker. The iOS and tvOS prebuilts are static archives. For manual setup, see the [native library guide](cronet-sys/README.md) and the [matching prebuilt libraries](https://github.com/rust-proxy/cronet-binaries/releases/tag/v154.0.8037.49).

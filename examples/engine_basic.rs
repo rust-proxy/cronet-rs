@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut params = EngineParamsBuilder::new()
         .http2(true)
         .brotli(true)
-        .user_agent("libcronet/0.1.0")
+        .user_agent("libcronet/0.2.0")
         .experimental_options(r#"{"HTTP2Options":{"session_max_recv_window_size":8388608}}"#)
         .build()?;
 

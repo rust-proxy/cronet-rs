@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "libcronet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Rust bindings for Chromium Cronet (naiveproxy) - port of github.com/SagerNet/cronet-go"
 license = "MIT"
@@ -24,7 +24,7 @@ rand = "0.8"
 tokio = { version = "1", optional = true }
 
 # Low-level FFI bindings + native library resolution.
-libcronet-sys = { version = "0.1", path = "cronet-sys", default-features = false }
+libcronet-sys = { version = "0.2", path = "cronet-sys", default-features = false }
 
 [dev-dependencies]
 dotenvy = "0.15"
