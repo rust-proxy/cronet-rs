@@ -10,6 +10,9 @@ description = "Rust bindings for Chromium Cronet (naiveproxy) - port of github.c
 license = "MIT"
 repository = "https://github.com/rust-proxy/cronet-rs"
 
+[package.metadata.docs.rs]
+features = ["tokio"]
+
 [lib]
 crate-type = ["lib", "cdylib"]
 
@@ -18,16 +21,19 @@ log = "0.4"
 portable-atomic = "1"
 thiserror = "2"
 rand = "0.8"
+tokio = { version = "1", optional = true }
 
 # Low-level FFI bindings + native library resolution.
 libcronet-sys = { version = "0.1", path = "cronet-sys", default-features = false }
 
-# Used only by examples/tests to load a local `.env` file.
 [dev-dependencies]
 dotenvy = "0.15"
+tokio = { version = "1", features = ["io-util", "macros", "rt", "time"] }
 
 [features]
 default = []
+# Callback-driven CONNECT tunnels implementing Tokio's async I/O traits.
+tokio = ["dep:tokio"]
 
 # Dynamic mode: load libcronet at runtime via dlopen/LoadLibrary.
 # Wins over `static-link` on every target. Works on Linux, Windows, Android, and

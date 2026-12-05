@@ -123,8 +123,85 @@ fn exercise_tunnels() {
             Some(CronetError::Canceled)
         ));
     }
+    #[cfg(feature = "tokio")]
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(exercise_async_tunnels(&client));
     client.close().unwrap();
     client.close().unwrap();
+}
+
+#[cfg(feature = "tokio")]
+async fn exercise_async_tunnels(client: &NaiveClient) {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Poll once with a real task waker, then cancel the future at Pending.
+    async fn pending_once(future: impl Future) {
+        let mut future = std::pin::pin!(future);
+        poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(25),
+            client.dial_async("no-headers.test:443")
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(client.dial_async("reject.test:443").await,
+        Err(CronetError::BadStatus(status)) if status == "407"));
+
+    let mut conn = client.dial_async("echo.test:443").await.unwrap();
+    // The native read survives this future and its one-byte destination.
+    pending_once(conn.read(&mut [0])).await;
+    let (mut reader, mut writer) = tokio::io::split(conn);
+    let payload: Vec<u8> = (0..180_000).map(|n| (n % 251) as u8).collect();
+    let send = async {
+        for chunk in payload.chunks(73).take(9) {
+            writer.write_all(chunk).await?;
+        }
+        writer.write_all(&payload[73 * 9..]).await?;
+        writer.flush().await?;
+        writer.shutdown().await?;
+        writer.shutdown().await?;
+        assert_eq!(
+            writer.write(b"x").await.unwrap_err().kind(),
+            ErrorKind::BrokenPipe
+        );
+        Ok::<_, std::io::Error>(())
+    };
+    let receive = async {
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).await?;
+        assert_eq!(received, payload);
+        assert_eq!(reader.read(&mut [0]).await?, 0);
+        Ok(())
+    };
+    tokio::try_join!(send, receive).unwrap();
+
+    let mut idle = client.dial_async("idle.test:443").await.unwrap();
+    pending_once(idle.read(&mut [0])).await;
+    idle.close().await;
+    let err = idle.read(&mut [0]).await.unwrap_err();
+    assert!(matches!(
+        err.get_ref().and_then(|e| e.downcast_ref::<CronetError>()),
+        Some(CronetError::Canceled)
+    ));
+
+    // Drop both directions with a native buffer outstanding, then immediately
+    // shut down the client. Teardown must keep the engine and buffer alive.
+    let mut abandoned = client.dial_async("idle.test:443").await.unwrap();
+    pending_once(abandoned.read(&mut [0])).await;
+    abandoned.write_all(b"pending").await.unwrap();
 }
 
 fn get_status(client: &NaiveClient, address: &str, protocol: &str) -> HashMap<String, String> {

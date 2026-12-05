@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use portable_atomic::{AtomicU64, Ordering};
 
-use crate::bidirectional::{BidirectionalConn, BidirectionalStreamEngine};
+use crate::bidirectional::{BidirectionalConn, BidirectionalStream, BidirectionalStreamEngine};
 use crate::engine::Engine;
 use crate::engine_params::EngineParamsBuilder;
 use crate::error::CronetError;
@@ -113,6 +113,8 @@ enum ClientState {
 
 /// The NaiveClient - a high-level Cronet-based proxy client.
 pub struct NaiveClient {
+    #[cfg(feature = "tokio")]
+    pub(crate) stream_cleanup: Arc<crate::bidirectional::StreamCleanup>,
     config: NaiveClientConfig,
     state: ClientState,
     counter: AtomicU64,
@@ -167,6 +169,8 @@ impl NaiveClient {
         };
 
         Ok(Self {
+            #[cfg(feature = "tokio")]
+            stream_cleanup: Arc::default(),
             config,
             state: ClientState::Created,
             counter: AtomicU64::new(0),
@@ -240,6 +244,35 @@ impl NaiveClient {
 
     /// Dial a connection to the given destination.
     pub fn dial(&self, destination: &str) -> std::result::Result<NaiveConn, CronetError> {
+        self.dial_stream(destination)
+            .map(BidirectionalConn::from_stream)
+            .map(NaiveConn::new)
+    }
+
+    /// Open an authenticated tunnel driven by Cronet callbacks. The client must
+    /// already be started. Apply a runtime timeout here if a handshake deadline is needed.
+    ///
+    /// ```no_run
+    /// # async fn forward(client: &libcronet::NaiveClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    ///
+    /// let mut tunnel = client.dial_async("example.com:80").await?;
+    /// tunnel.write_all(b"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n").await?;
+    /// tunnel.shutdown().await?;
+    /// let mut response = Vec::new();
+    /// tunnel.read_to_end(&mut response).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "tokio")]
+    pub async fn dial_async(
+        &self,
+        destination: &str,
+    ) -> Result<crate::AsyncNaiveConn<'_>, CronetError> {
+        crate::AsyncNaiveConn::connect(self, self.dial_stream(destination)?).await
+    }
+
+    fn dial_stream(&self, destination: &str) -> Result<BidirectionalStream, CronetError> {
         let stream_engine = match &self.state {
             ClientState::Running { streams, .. } => streams,
             ClientState::Created => return Err(CronetError::Config("client not started".into())),
@@ -248,7 +281,7 @@ impl NaiveClient {
             }
         };
 
-        let mut conn = BidirectionalConn::new(stream_engine);
+        let mut conn = BidirectionalStream::for_connection(stream_engine);
 
         // Build headers
         let mut headers = HashMap::new();
@@ -281,8 +314,7 @@ impl NaiveClient {
 
         conn.start("CONNECT", &self.server_url, &headers, 0, false)?;
 
-        let naive_conn = NaiveConn::new(conn);
-        Ok(naive_conn)
+        Ok(conn)
     }
 
     /// Dial and handshake in one step.
@@ -297,6 +329,8 @@ impl NaiveClient {
 
     /// Close the client and shutdown the engine.
     pub fn close(&mut self) -> std::result::Result<(), CronetError> {
+        #[cfg(feature = "tokio")]
+        self.stream_cleanup.wait();
         let mut engine = match std::mem::replace(&mut self.state, ClientState::Closed) {
             ClientState::Created | ClientState::Closed => return Ok(()),
             ClientState::Running { engine, .. } => {

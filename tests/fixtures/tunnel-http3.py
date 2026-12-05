@@ -47,6 +47,8 @@ class TunnelServer(QuicConnectionProtocol):
         if method == b"GET" and headers.get(b":path") == b"/status":
             self.http.send_headers(stream_id, [(b":status", b"200"), (b"x-loopback-alpn", self.alpn)])
             self.http.send_data(stream_id, b"local response", end_stream=True)
+        elif method == b"CONNECT" and authority == b"no-headers.test:443":
+            return
         elif method == b"CONNECT" and authority in (b"echo.test:443", b"idle.test:443"):
             self.http.send_headers(stream_id, [(b":status", b"200")])
             if authority == b"echo.test:443":
@@ -79,7 +81,7 @@ async def main():
     try:
         port = server._transport.get_extra_info("sockname")[1]
         cargo = await asyncio.create_subprocess_exec(
-            "cargo", "test", "--locked", "--test", "tunnel_loopback", *sys.argv[1:], "--", "--ignored",
+            "cargo", "test", "--locked", "--test", "tunnel_loopback", "--features", "tokio", *sys.argv[1:], "--", "--ignored",
             env={
                 **os.environ,
                 "CRONET_TEST_PROTOCOL": "h3",

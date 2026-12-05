@@ -58,6 +58,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The client uses HTTP/2 by default. Set `quic_enabled: true` in `NaiveClientConfig` to use HTTP/3 with a proxy that supports it.
 
+## Tokio I/O
+
+To use the development version from a local checkout, enable `libcronet`'s `tokio` feature and Tokio's `io-util` feature in your application. Inside an async function, dial with a started `NaiveClient`:
+
+```rust
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+let mut tunnel = client.dial_async("example.com:80").await?;
+tunnel.write_all(b"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n").await?;
+tunnel.shutdown().await?;
+let mut response = Vec::new();
+tunnel.read_to_end(&mut response).await?;
+```
+
+The tunnel borrows the client. Cronet callbacks wake the waiting task directly. Use `tokio::io::split` for independent reads and writes. `shutdown().await` finishes sending and leaves the reader open. To cancel both directions and wait for Cronet to finish, use `tunnel.close().await`.
+
 ## Choose how to link Cronet
 
 Linux, Windows, and Android load a shared library by default. Apple targets link statically by default. To embed Cronet using a verified prebuilt archive, use this dependency configuration:

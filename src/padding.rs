@@ -161,31 +161,15 @@ impl PaddingManager {
     ) -> std::io::Result<usize> {
         let len = data.len();
 
-        if let WritePhase::Framed { frames_left } = self.write {
+        if let WritePhase::Framed { .. } = self.write {
             if len > MAX_PADDING_CHUNK_SIZE {
                 return self.write_chunked(writer, data);
             }
 
-            use rand::Rng;
-            let mut rng = rand::thread_rng();
-            let padding_size = rng.gen_range(0..256);
-
-            let mut packet = Vec::with_capacity(3 + len + padding_size);
-            packet.extend_from_slice(&(len as u16).to_be_bytes());
-            packet.push(padding_size as u8);
-            packet.extend_from_slice(data);
-            for _ in 0..padding_size {
-                packet.push(0);
-            }
-
+            let mut packet = Vec::new();
+            self.encode_chunk(data, &mut packet);
             writer.write_all(&packet)?;
-            self.write = if frames_left == 1 {
-                WritePhase::Plain
-            } else {
-                WritePhase::Framed {
-                    frames_left: frames_left - 1,
-                }
-            };
+            self.commit_chunk();
             return Ok(len);
         }
 
@@ -208,6 +192,34 @@ impl PaddingManager {
         }
 
         Ok(written)
+    }
+
+    pub(crate) fn encode_chunk(&self, data: &[u8], packet: &mut Vec<u8>) {
+        use rand::Rng;
+        packet.clear();
+        if self.writer_replaceable() {
+            packet.extend_from_slice(data);
+            return;
+        }
+        debug_assert!(data.len() <= MAX_PADDING_CHUNK_SIZE);
+        let padding = rand::thread_rng().gen_range(0..256);
+        packet.reserve(3 + data.len() + padding);
+        packet.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        packet.push(padding as u8);
+        packet.extend_from_slice(data);
+        packet.resize(packet.len() + padding, 0);
+    }
+
+    pub(crate) fn commit_chunk(&mut self) {
+        if let WritePhase::Framed { frames_left } = self.write {
+            self.write = if frames_left == 1 {
+                WritePhase::Plain
+            } else {
+                WritePhase::Framed {
+                    frames_left: frames_left - 1,
+                }
+            };
+        }
     }
 
     pub fn reader_replaceable(&self) -> bool {

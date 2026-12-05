@@ -11,6 +11,7 @@
 //!
 //! | Feature | Default | Platforms | Description |
 //! |---|---|---|---|
+//! | `tokio` | ❌ | all | Callback-driven `NaiveClient::dial_async` and Tokio `AsyncRead` / `AsyncWrite` |
 //! | `dynamic` | ❌ | Linux, Windows, Android, macOS | Load `libcronet` at runtime via dlopen/LoadLibrary |
 //! | `static-link` | ❌ | macOS, iOS, Android, Linux, Windows | Link `libcronet.a` at compile time (default on Apple) |
 //! | `android-static` | ❌ | Android | Alias for `static-link` |
@@ -137,6 +138,8 @@ pub mod socket_dialer;
 pub mod sys;
 
 // Re-export main public types at the crate root.
+#[cfg(feature = "tokio")]
+pub use bidirectional::AsyncNaiveConn;
 pub use bidirectional::{BidirectionalConn, BidirectionalStream, BidirectionalStreamEngine};
 pub use engine::Engine;
 pub use engine_params::{EngineParams, EngineParamsBuilder, HttpCacheMode};

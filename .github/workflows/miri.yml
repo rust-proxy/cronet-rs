@@ -24,4 +24,4 @@ jobs:
         env:
           # The dialer opens loopback sockets and the library finder uses temporary files.
           MIRIFLAGS: -Zmiri-disable-isolation
-        run: cargo miri test --workspace --locked --lib --tests
+        run: cargo miri test --workspace --locked --lib --tests --features tokio

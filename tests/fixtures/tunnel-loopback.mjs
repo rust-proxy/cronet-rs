@@ -46,6 +46,8 @@ server.on("stream", (stream, headers) => {
     } else if (headers[":method"] === "CONNECT" && authority === "echo.test:443") {
         stream.respond({ ":status": 200 });
         stream.pipe(stream);
+    } else if (headers[":method"] === "CONNECT" && authority === "no-headers.test:443") {
+        // Leave the handshake pending until canceled.
     } else if (headers[":method"] === "CONNECT" && authority === "idle.test:443") {
         stream.respond({ ":status": 200 });
         // Leave the response open until the client cancels.
@@ -58,7 +60,7 @@ server.on("stream", (stream, headers) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 try {
-    const cargo = spawn("cargo", ["test", "--locked", "--test", "tunnel_loopback",
+    const cargo = spawn("cargo", ["test", "--locked", "--test", "tunnel_loopback", "--features", "tokio",
         ...process.argv.slice(2), "--", "--ignored"], {
         stdio: "inherit",
         env: { ...process.env, CRONET_TEST_PROTOCOL: "h2", CRONET_TEST_PORT: String(server.address().port), CRONET_TEST_CA: ca },

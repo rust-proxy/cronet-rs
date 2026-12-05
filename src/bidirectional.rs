@@ -33,8 +33,18 @@ use std::time::{Duration, Instant};
 use crate::error::{CronetError, NetError};
 use crate::sys;
 
+#[cfg(feature = "tokio")]
+mod async_io;
+#[cfg(feature = "tokio")]
+pub use async_io::AsyncNaiveConn;
+#[cfg(feature = "tokio")]
+pub(crate) use async_io::StreamCleanup;
+
 /// Default time the blocking helpers wait for a callback before giving up.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+// Cronet requires a non-null address even for a zero-length END_STREAM.
+static EMPTY_WRITE: [u8; 1] = [0];
 
 // ---------------------------------------------------------------------------
 // BidirectionalStreamEngine
@@ -139,6 +149,8 @@ impl<T: Copy> Operation<T> {
 }
 
 struct Inner {
+    #[cfg(feature = "tokio")]
+    async_io: Option<Box<async_io::AsyncState>>,
     headers: Option<HashMap<String, String>>,
     read: Operation<i32>,
     write: Operation<()>,
@@ -156,6 +168,8 @@ impl Shared {
     fn new(user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>) -> Self {
         Self {
             mutex: Mutex::new(Inner {
+                #[cfg(feature = "tokio")]
+                async_io: None,
                 headers: None,
                 read: Operation::Idle,
                 write: Operation::Idle,
@@ -243,8 +257,16 @@ extern "C" fn on_response_headers_received(
     let map = unsafe { headers_to_map(headers) };
     let proto = unsafe { cstr(negotiated_protocol) };
     let sh = unsafe { shared(stream) };
-    sh.mutex.lock().unwrap().headers = Some(map.clone());
+    let mut state = sh.mutex.lock().unwrap();
+    state.headers = Some(map.clone());
+    #[cfg(feature = "tokio")]
+    let wake = state.async_io.as_mut().and_then(|io| io.headers.take());
+    drop(state);
     sh.cond.notify_all();
+    #[cfg(feature = "tokio")]
+    if let Some(waker) = wake {
+        waker.wake();
+    }
     if let Some(cb) = &sh.user_cb {
         cb.lock()
             .unwrap()
@@ -260,8 +282,16 @@ extern "C" fn on_read_completed(
     // `_data` aliases the buffer we handed to bidirectional_stream_read(); the
     // bytes are already in it. We only need the count.
     let sh = unsafe { shared(stream) };
-    sh.mutex.lock().unwrap().read = Operation::Completed(bytes_read);
+    let mut state = sh.mutex.lock().unwrap();
+    state.read = Operation::Completed(bytes_read);
+    #[cfg(feature = "tokio")]
+    let wake = state.async_io.as_mut().and_then(|io| io.reader.take());
+    drop(state);
     sh.cond.notify_all();
+    #[cfg(feature = "tokio")]
+    if let Some(waker) = wake {
+        waker.wake();
+    }
     if let Some(cb) = &sh.user_cb {
         cb.lock()
             .unwrap()
@@ -271,8 +301,16 @@ extern "C" fn on_read_completed(
 
 extern "C" fn on_write_completed(stream: sys::RawBidirectionalStream, _data: *const c_char) {
     let sh = unsafe { shared(stream) };
-    sh.mutex.lock().unwrap().write = Operation::Completed(());
+    let mut state = sh.mutex.lock().unwrap();
+    state.write = Operation::Completed(());
+    #[cfg(feature = "tokio")]
+    let wake = state.async_io.as_mut().and_then(|io| io.writer.take());
+    drop(state);
     sh.cond.notify_all();
+    #[cfg(feature = "tokio")]
+    if let Some(waker) = wake {
+        waker.wake();
+    }
     if let Some(cb) = &sh.user_cb {
         cb.lock().unwrap().on_write_completed(stream.0 as u64);
     }
@@ -298,8 +336,31 @@ fn finish(stream: sys::RawBidirectionalStream, outcome: Terminal) {
     // Start transfers this strong reference before the native call can post
     // any callbacks. The native API delivers exactly one terminal callback.
     let sh = unsafe { Arc::from_raw(ptr) };
-    sh.mutex.lock().unwrap().callbacks = CallbackState::Finished(outcome);
+    let mut state = sh.mutex.lock().unwrap();
+    state.callbacks = CallbackState::Finished(outcome);
+    #[cfg(feature = "tokio")]
+    let (wake, cleanup) = state
+        .async_io
+        .as_mut()
+        .map(|io| {
+            (
+                [io.headers.take(), io.reader.take(), io.writer.take()],
+                io.cleanup.take(),
+            )
+        })
+        .unwrap_or_default();
+    drop(state);
     sh.cond.notify_all();
+    #[cfg(feature = "tokio")]
+    if let Some(cleanup) = cleanup {
+        // The async owner handed destruction to this final callback.
+        unsafe { sys::bidirectional_stream_destroy(stream) };
+        cleanup.finished();
+    }
+    #[cfg(feature = "tokio")]
+    for waker in wake.into_iter().flatten() {
+        waker.wake();
+    }
     if let Some(cb) = &sh.user_cb {
         let mut guard = cb.lock().unwrap();
         match outcome {
@@ -362,6 +423,10 @@ pub struct BidirectionalStream {
 }
 
 impl BidirectionalStream {
+    pub(crate) fn for_connection(engine: &BidirectionalStreamEngine) -> Self {
+        Self::new(engine.raw, None)
+    }
+
     fn new(
         raw_engine: sys::RawStreamEngine,
         user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>,
@@ -551,7 +616,6 @@ impl BidirectionalStream {
         let len = buf.len() as i32;
         // Cronet rejects a null buffer even for a zero-length END_STREAM.
         // Use static storage so the pointer also remains valid until callback.
-        static EMPTY_WRITE: [u8; 1] = [0];
         let data = if buf.is_empty() {
             EMPTY_WRITE.as_ptr()
         } else {
@@ -769,8 +833,12 @@ impl BidirectionalConn {
         )
     }
     pub fn new(stream_engine: &BidirectionalStreamEngine) -> Self {
+        Self::from_stream(BidirectionalStream::for_connection(stream_engine))
+    }
+
+    pub(crate) fn from_stream(stream: BidirectionalStream) -> Self {
         Self {
-            stream: Arc::new(BidirectionalStream::new(stream_engine.raw, None)),
+            stream: Arc::new(stream),
             state: ConnectionState::Open,
         }
     }

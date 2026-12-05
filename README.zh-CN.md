@@ -58,6 +58,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 客户端默认使用 HTTP/2。如果代理支持 HTTP/3，可在 `NaiveClientConfig` 中设置 `quic_enabled: true`。
 
+## Tokio 异步读写
+
+使用本地工作区的开发版时，在应用中启用 `libcronet` 的 `tokio` 特性和 Tokio 的 `io-util` 特性。在异步函数中，通过已启动的 `NaiveClient` 建立隧道：
+
+```rust
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+let mut tunnel = client.dial_async("example.com:80").await?;
+tunnel.write_all(b"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n").await?;
+tunnel.shutdown().await?;
+let mut response = Vec::new();
+tunnel.read_to_end(&mut response).await?;
+```
+
+隧道借用客户端，Cronet 回调会直接唤醒等待的任务。用 `tokio::io::split` 可以独立读写。`shutdown().await` 关闭发送方向后仍可继续读取。要取消双向传输并等待 Cronet 确认结束，可调用 `tunnel.close().await`。
+
 ## 选择 Cronet 链接方式
 
 Linux、Windows 和 Android 默认在运行时加载动态库，Apple 平台默认静态链接。要将经过校验的预编译静态库链接进应用，可以使用以下依赖配置：

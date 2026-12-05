@@ -3,20 +3,21 @@
 //! Maps to cronet-go's naive_conn.go. Wraps a BidirectionalConn with
 //! the NaiveProxy padding protocol and provides the handshake logic.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use crate::bidirectional::{BidirectionalConn, ReadHalf, StreamCancel, WriteHalf};
 use crate::error::CronetError;
 use crate::padding::PaddingManager;
 
-enum Handshake {
+pub(crate) enum Handshake {
     AwaitingHeaders,
     Accepted,
     Rejected(u16),
 }
 
 impl Handshake {
-    fn resolve(
+    pub(crate) fn resolve(
         &mut self,
         receive: impl FnOnce() -> Result<u16, CronetError>,
     ) -> Result<u16, CronetError> {
@@ -34,6 +35,13 @@ impl Handshake {
             Err(CronetError::BadStatus(status.to_string()))
         }
     }
+}
+
+pub(crate) fn response_status(headers: &HashMap<String, String>) -> Result<u16, CronetError> {
+    headers
+        .get(":status")
+        .and_then(|status| status.parse().ok())
+        .ok_or_else(|| CronetError::BadStatus("missing :status header".into()))
 }
 
 /// The NaiveConn interface: a TCP-like connection over Cronet with padding.
@@ -83,13 +91,8 @@ impl NaiveConn {
     /// Perform the handshake by waiting for response headers.
     /// Returns 200 on acceptance. A rejection is cached for subsequent I/O.
     pub fn handshake(&mut self) -> std::result::Result<u16, CronetError> {
-        self.handshake.resolve(|| {
-            self.inner
-                .wait_for_headers()?
-                .get(":status")
-                .and_then(|status| status.parse().ok())
-                .ok_or_else(|| CronetError::BadStatus("missing :status header".into()))
-        })
+        self.handshake
+            .resolve(|| response_status(&self.inner.wait_for_headers()?))
     }
 
     /// Generate a random padding header value (string form for HTTP headers).
