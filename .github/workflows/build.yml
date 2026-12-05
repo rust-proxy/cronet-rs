@@ -97,6 +97,14 @@ jobs:
         run: |
           cargo test --target ${{ matrix.rust_target }}
 
+      - name: Test HTTP/2 and HTTP/3 tunnel lifecycles (dynamic)
+        if: matrix.rust_target == 'x86_64-unknown-linux-gnu'
+        env:
+          CRONET_154_LIBRARY: ${{ github.workspace }}/lib/${{ env.ASSET }}
+        run: |
+          node tests/fixtures/tunnel-loopback.mjs --target ${{ matrix.rust_target }}
+          pipx run --path tests/fixtures/tunnel-http3.py --target ${{ matrix.rust_target }}
+
       - name: Check dynamic library ABI and retry
         if: matrix.rust_target == 'x86_64-unknown-linux-gnu'
         env:
@@ -328,9 +336,10 @@ jobs:
       - name: Test (native amd64 only)
         if: matrix.rust_target == 'x86_64-pc-windows-msvc'
         env:
-          CRONET_DLL_DIR: ${{ github.workspace }}\lib
+          CRONET_154_LIBRARY: ${{ github.workspace }}/lib/${{ env.ASSET }}
         shell: pwsh
         run: |
-          # Add lib dir to PATH so the .dll can be found at runtime
-          $env:Path = "${{ github.workspace }}\lib;" + $env:Path
           cargo test --target ${{ matrix.rust_target }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OPENSSL = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+          node tests/fixtures/tunnel-loopback.mjs --target ${{ matrix.rust_target }}

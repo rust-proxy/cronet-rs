@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use cronet_rs::dns::{create_naive_dns_resolver, parse_dns_query, build_dns_response, DnsConfig};
+use cronet_rs::dns::{DnsConfig, build_dns_response, create_naive_dns_resolver, parse_dns_query};
 
 /// Build a raw DNS A-record query.
 fn build_a_query(name: &str) -> Vec<u8> {
@@ -71,10 +71,11 @@ fn test_parse_truncated_query_returns_none() {
 
 #[test]
 fn test_build_synthetic_a_response() {
-    let ips = vec![
-        IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
-        IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35)),
+    let addresses = [
+        Ipv4Addr::new(93, 184, 216, 34),
+        Ipv4Addr::new(93, 184, 216, 35),
     ];
+    let ips = addresses.map(IpAddr::V4);
     let response = build_dns_response(0x1234, "example.com", 1, &ips);
 
     // Validate response header
@@ -85,32 +86,23 @@ fn test_build_synthetic_a_response() {
     let ancount = u16::from_be_bytes([response[6], response[7]]);
     assert_eq!(ancount, 2, "should have 2 answer records");
 
-    // Parse back the IPs
-    let mut idx = 12;
-    // Skip the question section
-    while idx < response.len() && response[idx] != 0 {
-        idx += 1 + response[idx] as usize;
+    let question = build_a_query("example.com");
+    assert_eq!(&response[12..question.len()], &question[12..]);
+    let wire_name = &question[12..question.len() - 4];
+    let mut answers = &response[question.len()..];
+    for ip in addresses {
+        answers = answers.strip_prefix(wire_name).expect("answer owner");
+        answers = answers
+            .strip_prefix(&[0, 1, 0, 1, 0, 0, 0, 60, 0, 4])
+            .expect("A IN record, TTL 60, four bytes");
+        answers = answers.strip_prefix(&ip.octets()).expect("IPv4 address");
     }
-    idx += 5; // skip root label + QTYPE + QCLASS
-
-    // The response writes full name labels for each answer (not compression pointers).
-    // Skip the question section's full name + QTYPE + QCLASS.
-    // Then skip each answer's full name before reading type/class/ttl/rdlength/rdata.
-    for _ in 0..ips.len() {
-        // Skip answer name (full labels, same structure as question name)
-        while idx < response.len() && response[idx] != 0 {
-            idx += 1 + response[idx] as usize;
-        }
-        let _ = idx; // suppression — idx was tracked above; break out
-        break; // just check count, not full parse
-    }
+    assert!(answers.is_empty());
 }
 
 #[test]
 fn test_build_synthetic_aaaa_response() {
-    let ips = vec![
-        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
-    ];
+    let ips = vec![IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1))];
     let response = build_dns_response(0x5678, "ipv6.example.com", 28, &ips);
 
     let ancount = u16::from_be_bytes([response[6], response[7]]);
@@ -142,8 +134,7 @@ fn test_build_mixed_a_aaaa_response() {
 }
 
 #[test]
-fn test_naive_resolver_no_op_query() {
-    // Resolver should pass through queries for names not matching server_name
+fn unmatched_numeric_name_uses_the_requested_address_family() {
     let config = DnsConfig {
         server_name: "proxy.example.com".into(),
         server_address: "10.0.0.1".into(),
@@ -154,10 +145,21 @@ fn test_naive_resolver_no_op_query() {
     };
     let resolver = create_naive_dns_resolver(config);
 
-    let query = build_a_query("other.example.com");
-    let response = resolver(&query);
-    // Should pass through unchanged (no hijacking for non-proxy names)
-    assert_eq!(response, query, "non-matching query should pass through");
+    // A numeric host exercises the fallback without consulting external DNS.
+    let name = "192.0.2.17";
+    let query = build_a_query(name);
+    let answer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 17));
+    assert_eq!(
+        resolver(&query),
+        build_dns_response(0x1234, name, 1, &[answer])
+    );
+
+    let query = build_aaaa_query(name);
+    assert_eq!(
+        resolver(&query),
+        query,
+        "no address of the requested family"
+    );
 }
 
 #[test]
@@ -194,7 +196,11 @@ fn test_resolver_creation_with_all_config_options() {
         quic_enabled: true,
     };
     let resolver = create_naive_dns_resolver(config);
-    let query = build_a_query("something.else");
-    let response = resolver(&query);
-    assert_eq!(response.len(), query.len(), "non-matching query should pass through");
+    let name = "proxy.example.com";
+    let query = build_a_query(name);
+    let configured_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+    assert_eq!(
+        resolver(&query),
+        build_dns_response(0x1234, name, 1, &[configured_ip])
+    );
 }

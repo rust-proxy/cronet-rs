@@ -8,22 +8,70 @@ use std::io::{Read, Write};
 const PADDING_COUNT: usize = 8;
 const MAX_PADDING_CHUNK_SIZE: usize = 65535;
 
+#[derive(Clone, Debug)]
+enum ReadPhase {
+    Header {
+        header: [u8; 3],
+        filled: usize,
+        frames_left: usize,
+    },
+    Payload {
+        remaining: usize,
+        padding: usize,
+        frames_left: usize,
+    },
+    Padding {
+        remaining: usize,
+        frames_left: usize,
+    },
+    Plain,
+}
+
+impl ReadPhase {
+    fn next_frame(frames_left: usize) -> Self {
+        if frames_left == 0 {
+            Self::Plain
+        } else {
+            Self::Header {
+                header: [0; 3],
+                filled: 0,
+                frames_left,
+            }
+        }
+    }
+
+    fn after_payload(padding: usize, frames_left: usize) -> Self {
+        if padding == 0 {
+            Self::next_frame(frames_left)
+        } else {
+            Self::Padding {
+                remaining: padding,
+                frames_left,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum WritePhase {
+    Framed { frames_left: usize },
+    Plain,
+}
+
 /// Manages padding for a NaiveProxy connection.
 #[derive(Clone, Debug)]
 pub struct PaddingManager {
-    read_padding: usize,
-    write_padding: usize,
-    read_remaining: usize,
-    padding_remaining: usize,
+    read: ReadPhase,
+    write: WritePhase,
 }
 
 impl PaddingManager {
     pub fn new() -> Self {
         Self {
-            read_padding: 0,
-            write_padding: 0,
-            read_remaining: 0,
-            padding_remaining: 0,
+            read: ReadPhase::next_frame(PADDING_COUNT),
+            write: WritePhase::Framed {
+                frames_left: PADDING_COUNT,
+            },
         }
     }
 
@@ -40,40 +88,68 @@ impl PaddingManager {
         }
         let mut had_frame = false;
         loop {
-            if self.read_remaining > 0 {
-                let end = self.read_remaining.min(buffer.len());
-                let n = reader.read(&mut buffer[..end])?;
-                if n == 0 {
-                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+            match &mut self.read {
+                ReadPhase::Header {
+                    header,
+                    filled,
+                    frames_left,
+                } => {
+                    match reader.read(&mut header[*filled..]) {
+                        Ok(0) if *filled == 0 => return Ok((0, had_frame)),
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(n) => *filled += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                    if *filled == header.len() {
+                        let remaining = u16::from_be_bytes([header[0], header[1]]) as usize;
+                        let padding = header[2] as usize;
+                        let frames_left = *frames_left - 1;
+                        had_frame = true;
+                        self.read = if remaining == 0 {
+                            ReadPhase::after_payload(padding, frames_left)
+                        } else {
+                            ReadPhase::Payload {
+                                remaining,
+                                padding,
+                                frames_left,
+                            }
+                        };
+                    }
                 }
-                self.read_remaining -= n;
-                return Ok((n, had_frame));
-            }
-            if self.padding_remaining > 0 {
-                let mut padding = [0; 255];
-                reader.read_exact(&mut padding[..self.padding_remaining])?;
-                self.padding_remaining = 0;
-            }
-            if self.read_padding == PADDING_COUNT {
-                return reader.read(buffer).map(|n| (n, had_frame));
-            }
-            let mut header = [0u8; 3];
-            // Only EOF at a frame boundary is a clean end of the stream.
-            loop {
-                match reader.read(&mut header[..1]) {
-                    Ok(0) => return Ok((0, had_frame)),
-                    Ok(_) => break,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error),
+                ReadPhase::Payload {
+                    remaining,
+                    padding,
+                    frames_left,
+                } => {
+                    let end = (*remaining).min(buffer.len());
+                    let n = reader.read(&mut buffer[..end])?;
+                    if n == 0 {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                    *remaining -= n;
+                    if *remaining == 0 {
+                        self.read = ReadPhase::after_payload(*padding, *frames_left);
+                    }
+                    return Ok((n, had_frame));
                 }
+                ReadPhase::Padding {
+                    remaining,
+                    frames_left,
+                } => {
+                    let mut discard = [0; 255];
+                    match reader.read(&mut discard[..*remaining]) {
+                        Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                        Ok(n) => *remaining -= n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                    if *remaining == 0 {
+                        self.read = ReadPhase::next_frame(*frames_left);
+                    }
+                }
+                ReadPhase::Plain => return reader.read(buffer).map(|n| (n, had_frame)),
             }
-            reader.read_exact(&mut header[1..])?;
-            self.read_remaining = u16::from_be_bytes([header[0], header[1]]) as usize;
-            self.padding_remaining = header[2] as usize;
-            self.read_padding += 1;
-            had_frame = true;
-            // Empty padding frames carry no application data. Consume them
-            // and continue instead of returning Rust's EOF sentinel, Ok(0).
         }
     }
 
@@ -85,7 +161,7 @@ impl PaddingManager {
     ) -> std::io::Result<usize> {
         let len = data.len();
 
-        if self.write_padding < PADDING_COUNT {
+        if let WritePhase::Framed { frames_left } = self.write {
             if len > MAX_PADDING_CHUNK_SIZE {
                 return self.write_chunked(writer, data);
             }
@@ -103,7 +179,13 @@ impl PaddingManager {
             }
 
             writer.write_all(&packet)?;
-            self.write_padding += 1;
+            self.write = if frames_left == 1 {
+                WritePhase::Plain
+            } else {
+                WritePhase::Framed {
+                    frames_left: frames_left - 1,
+                }
+            };
             return Ok(len);
         }
 
@@ -129,31 +211,23 @@ impl PaddingManager {
     }
 
     pub fn reader_replaceable(&self) -> bool {
-        self.read_padding == PADDING_COUNT
+        matches!(self.read, ReadPhase::Plain)
     }
 
     pub fn writer_replaceable(&self) -> bool {
-        self.write_padding == PADDING_COUNT
+        matches!(self.write, WritePhase::Plain)
     }
 
     pub fn front_headroom(&self) -> usize {
-        if self.write_padding < PADDING_COUNT {
-            3
-        } else {
-            0
-        }
+        if !self.writer_replaceable() { 3 } else { 0 }
     }
 
     pub fn rear_headroom(&self) -> usize {
-        if self.write_padding < PADDING_COUNT {
-            255
-        } else {
-            0
-        }
+        if !self.writer_replaceable() { 255 } else { 0 }
     }
 
     pub fn writer_mtu(&self) -> usize {
-        if self.write_padding < PADDING_COUNT {
+        if !self.writer_replaceable() {
             MAX_PADDING_CHUNK_SIZE
         } else {
             0

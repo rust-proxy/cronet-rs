@@ -4,7 +4,7 @@
 //! DNS resolution, connection pooling, and provides a dialer interface.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use portable_atomic::{AtomicU64, Ordering};
 
@@ -98,21 +98,21 @@ impl Default for NaiveClientConfig {
 }
 
 /// State machine for the NaiveClient lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClientState {
     Created,
-    Starting,
-    Running,
-    Closing,
+    Running {
+        engine: Engine,
+        streams: BidirectionalStreamEngine,
+    },
+    // Shutdown failed. Keep the engine to retry close while refusing new dials.
+    Closing(Engine),
     Closed,
 }
 
 /// The NaiveClient - a high-level Cronet-based proxy client.
 pub struct NaiveClient {
     config: NaiveClientConfig,
-    state: Arc<Mutex<ClientState>>,
-    engine: Option<Engine>,
-    stream_engine: Option<BidirectionalStreamEngine>,
+    state: ClientState,
     counter: AtomicU64,
     server_url: String,
     authorization: String,
@@ -137,10 +137,14 @@ impl NaiveClient {
             }
         }
 
-        let server_name = config
-            .server_name
-            .clone()
-            .unwrap_or_else(|| config.server_address.split(':').next().unwrap_or("").to_string());
+        let server_name = config.server_name.clone().unwrap_or_else(|| {
+            config
+                .server_address
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
 
         let server_url = format!("https://{}", server_name);
 
@@ -152,9 +156,7 @@ impl NaiveClient {
 
         Ok(Self {
             config,
-            state: Arc::new(Mutex::new(ClientState::Created)),
-            engine: None,
-            stream_engine: None,
+            state: ClientState::Created,
             counter: AtomicU64::new(0),
             server_url,
             authorization,
@@ -178,15 +180,15 @@ impl NaiveClient {
     }
 
     fn start_inner(&mut self, configure: impl FnOnce(&mut Engine)) -> Result<(), CronetError> {
-        let mut state = self.state.lock().unwrap();
-        match *state {
-            ClientState::Closed => return Err(CronetError::Config("client is closed".into())),
-            ClientState::Running => return Err(CronetError::Config("already started".into())),
-            ClientState::Starting => return Err(CronetError::Config("start in progress".into())),
-            _ => {}
+        match self.state {
+            ClientState::Created => {}
+            ClientState::Running { .. } => {
+                return Err(CronetError::Config("already started".into()));
+            }
+            ClientState::Closing(_) | ClientState::Closed => {
+                return Err(CronetError::Config("client is closed".into()));
+            }
         }
-        *state = ClientState::Starting;
-        drop(state);
 
         let mut engine = Engine::new();
         configure(&mut engine);
@@ -194,7 +196,9 @@ impl NaiveClient {
         // Set trusted root certificates if provided
         if let Some(ref pem) = self.config.trusted_root_certificates {
             if !engine.set_trusted_root_certificates(pem) {
-                return Err(CronetError::Config("failed to set trusted CA certificates".into()));
+                return Err(CronetError::Config(
+                    "failed to set trusted CA certificates".into(),
+                ));
             }
         }
 
@@ -217,30 +221,20 @@ impl NaiveClient {
         engine.start_with_params(&params)?;
         params.destroy();
 
-        self.stream_engine = Some(engine.stream_engine());
-        self.engine = Some(engine);
-
-        let mut state = self.state.lock().unwrap();
-        *state = ClientState::Running;
+        let streams = engine.stream_engine();
+        self.state = ClientState::Running { engine, streams };
         Ok(())
     }
 
     /// Dial a connection to the given destination.
     pub fn dial(&self, destination: &str) -> std::result::Result<NaiveConn, CronetError> {
-        {
-            let state = self.state.lock().unwrap();
-            match *state {
-                ClientState::Running => {}
-                ClientState::Created | ClientState::Starting => {
-                    return Err(CronetError::Config("client not started".into()));
-                }
-                _ => return Err(CronetError::ConnectionClosed),
+        let stream_engine = match &self.state {
+            ClientState::Running { streams, .. } => streams,
+            ClientState::Created => return Err(CronetError::Config("client not started".into())),
+            ClientState::Closing(_) | ClientState::Closed => {
+                return Err(CronetError::ConnectionClosed);
             }
-        }
-
-        let stream_engine = self.stream_engine.as_ref().ok_or_else(|| {
-            CronetError::Config("stream engine not available".into())
-        })?;
+        };
 
         let mut conn = BidirectionalConn::new(stream_engine);
 
@@ -252,7 +246,10 @@ impl NaiveClient {
             String::from_utf8_lossy(&NaiveConn::generate_padding_header()).to_string(),
         );
         if !self.authorization.is_empty() {
-            headers.insert("proxy-authorization".to_string(), self.authorization.clone());
+            headers.insert(
+                "proxy-authorization".to_string(),
+                self.authorization.clone(),
+            );
         }
         if self.config.quic_enabled {
             headers.insert("-force-quic".to_string(), "true".to_string());
@@ -277,7 +274,10 @@ impl NaiveClient {
     }
 
     /// Dial and handshake in one step.
-    pub fn dial_and_handshake(&self, destination: &str) -> std::result::Result<NaiveConn, CronetError> {
+    pub fn dial_and_handshake(
+        &self,
+        destination: &str,
+    ) -> std::result::Result<NaiveConn, CronetError> {
         let mut conn = self.dial(destination)?;
         conn.handshake()?;
         Ok(conn)
@@ -285,29 +285,27 @@ impl NaiveClient {
 
     /// Close the client and shutdown the engine.
     pub fn close(&mut self) -> std::result::Result<(), CronetError> {
-        let mut state = self.state.lock().unwrap();
-        match *state {
-            ClientState::Closed => return Ok(()),
-            ClientState::Closing => return Ok(()),
-            _ => *state = ClientState::Closing,
+        let mut engine = match std::mem::replace(&mut self.state, ClientState::Closed) {
+            ClientState::Created | ClientState::Closed => return Ok(()),
+            ClientState::Running { engine, .. } => {
+                engine.close_all_connections();
+                engine
+            }
+            ClientState::Closing(engine) => engine,
+        };
+        if let Err(error) = engine.shutdown() {
+            self.state = ClientState::Closing(engine);
+            return Err(error);
         }
-        drop(state);
-
-        if let Some(ref mut engine) = self.engine {
-            engine.close_all_connections();
-            engine.shutdown()?;
-        }
-        self.engine = None;
-        self.stream_engine = None;
-
-        let mut state = self.state.lock().unwrap();
-        *state = ClientState::Closed;
         Ok(())
     }
 
     /// Get the underlying Cronet Engine (if running).
     pub fn engine(&self) -> Option<&Engine> {
-        self.engine.as_ref()
+        match &self.state {
+            ClientState::Running { engine, .. } | ClientState::Closing(engine) => Some(engine),
+            ClientState::Created | ClientState::Closed => None,
+        }
     }
 }
 

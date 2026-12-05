@@ -15,8 +15,8 @@
 use std::path::PathBuf;
 use std::sync::Once;
 
-use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
 use cronet_rs::Engine;
+use cronet_rs::engine_params::{EngineParamsBuilder, HttpCacheMode};
 
 /// Root `dylibs/` tree. The real DLL lives at `dylibs/windows-amd64/libcronet.dll`;
 /// we hand the *root* to `load_library` so the recursive platform-best-match
@@ -36,19 +36,19 @@ fn ensure_loaded() -> bool {
     if cronet_rs::sys::STATIC_LINKED {
         return false;
     }
-    let root = dylibs_root();
-    let dll = root.join("windows-amd64").join("libcronet.dll");
-    if !dll.exists() {
-        eprintln!("skipping: {} not found", dll.display());
-        return false;
-    }
-    LOAD.call_once(|| {
-        // Pass the *root* dir: load_library should recurse into windows-amd64/,
-        // pick libcronet.dll, and ignore the sibling .h files. Errors (incl.
-        // "already loaded") are intentionally ignored — another thread may have
-        // won the race.
-        let _ = unsafe { cronet_rs::sys::load_library(root.to_str().unwrap()) };
-    });
+    let path = match std::env::var_os("CRONET_154_LIBRARY") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let root = dylibs_root();
+            let dll = root.join("windows-amd64").join("libcronet.dll");
+            if !dll.exists() {
+                eprintln!("skipping: {} not found", dll.display());
+                return false;
+            }
+            root
+        }
+    };
+    LOAD.call_once(|| unsafe { cronet_rs::sys::load_library(path.to_str().unwrap()).unwrap() });
     true
 }
 
@@ -60,7 +60,11 @@ fn real_engine_lifecycle() {
     }
 
     let mut engine = Engine::new();
-    let mut params = EngineParamsBuilder::new().http2(true).quic(true).build().unwrap();
+    let mut params = EngineParamsBuilder::new()
+        .http2(true)
+        .quic(true)
+        .build()
+        .unwrap();
     engine.start_with_params(&params).expect("engine start");
     params.destroy();
 
@@ -80,6 +84,33 @@ fn real_engine_lifecycle() {
 
     engine.close_all_connections();
     engine.shutdown().expect("engine shutdown");
+    assert!(engine.start_with_params(&params).is_err()); // destroyed parameters
+    engine.destroy();
+    engine.destroy();
+    engine.shutdown().unwrap();
+    assert!(engine.version().is_empty());
+}
+
+#[test]
+fn failed_client_start_can_be_retried() {
+    use cronet_rs::{CronetError, NaiveClient, NaiveClientConfig};
+    if !ensure_loaded() {
+        return;
+    }
+    let mut client = NaiveClient::new(NaiveClientConfig {
+        server_address: "localhost:443".into(),
+        trusted_root_certificates: Some("invalid certificate".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    for _ in 0..2 {
+        assert!(
+            matches!(client.start(), Err(CronetError::Config(msg)) if msg == "failed to set trusted CA certificates")
+        );
+        assert!(client.engine().is_none());
+    }
+    client.close().unwrap();
+    assert!(matches!(client.start(), Err(CronetError::Config(msg)) if msg == "client is closed"));
 }
 
 /// The storage-free `HttpCacheMode`s must be accepted by the real engine.
@@ -138,7 +169,12 @@ fn real_bidirectional_stream_create_destroy() {
         }
         fn on_read_completed(&mut self, _stream: u64, _bytes_read: i32) {}
         fn on_write_completed(&mut self, _stream: u64) {}
-        fn on_response_trailers_received(&mut self, _stream: u64, _trailers: HashMap<String, String>) {}
+        fn on_response_trailers_received(
+            &mut self,
+            _stream: u64,
+            _trailers: HashMap<String, String>,
+        ) {
+        }
         fn on_succeeded(&mut self, _stream: u64) {}
         fn on_failed(&mut self, _stream: u64, _net_error: i32) {}
         fn on_canceled(&mut self, _stream: u64) {}
@@ -150,59 +186,31 @@ fn real_bidirectional_stream_create_destroy() {
     params.destroy();
 
     let stream_engine = engine.stream_engine();
+    let observer = Arc::new(Mutex::new(Noop));
+    let weak = Arc::downgrade(&observer);
     {
-        let mut stream = stream_engine.create_stream(Arc::new(Mutex::new(Noop)));
-        // Drop runs bidirectional_stream_destroy through the corrected ABI.
-        stream.destroy();
-    }
-
-    engine.shutdown().expect("engine shutdown");
-}
-
-/// Drive a real HTTP/2 request through the full async callback bridge and
-/// confirm response headers come back. This is the regression test for the
-/// dangling-callback access violation: a stream created with a stack-local
-/// callback table would crash here once the network thread fired a callback.
-///
-/// Network-dependent: if the host can't reach the internet the request errors
-/// out (or times out) and the test skips the assertion. The point is that the
-/// callback path completes without crashing.
-#[test]
-fn real_bidirectional_get_receives_status_header() {
-    use std::collections::HashMap;
-
-    use cronet_rs::BidirectionalConn;
-
-    if !ensure_loaded() {
-        return;
-    }
-
-    let mut engine = Engine::new();
-    let mut params = EngineParamsBuilder::new().http2(true).build().unwrap();
-    engine.start_with_params(&params).expect("engine start");
-    params.destroy();
-
-    {
-        let stream_engine = engine.stream_engine();
-        let mut conn = BidirectionalConn::new(&stream_engine);
+        let mut stream = stream_engine.create_stream(observer);
         let headers = HashMap::new();
-        // GET with end_of_stream = true (no request body).
-        if conn
-            .start("GET", "https://example.com", &headers, 0, true)
-            .is_ok()
-        {
-            match conn.wait_for_headers() {
-                Ok(h) => assert!(
-                    h.contains_key(":status"),
-                    "expected a :status pseudo-header, got keys {:?}",
-                    h.keys().collect::<Vec<_>>()
-                ),
-                Err(e) => eprintln!("skipping assertion (no network / request failed): {e}"),
-            }
-        }
-        let _ = conn.close();
-        // conn drops here, before engine shutdown.
+        // Native rejects an invalid method synchronously without taking callback ownership.
+        assert!(
+            stream
+                .start("invalid method", "https://localhost", &headers, 0, true)
+                .is_err()
+        );
+        stream.destroy();
+        stream.destroy();
+        assert!(stream.read(&mut [0]).is_err());
+        assert!(stream.write(b"x", false).is_err());
+        assert!(
+            stream
+                .start("GET", "https://localhost", &headers, 0, true)
+                .is_err()
+        );
     }
+    assert!(
+        weak.upgrade().is_none(),
+        "unstarted stream retained its observer"
+    );
 
     engine.shutdown().expect("engine shutdown");
 }

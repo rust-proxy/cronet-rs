@@ -306,3 +306,56 @@ fn test_padding_randomness() {
     let unique = sizes.iter().collect::<std::collections::HashSet<_>>();
     assert!(unique.len() >= 2, "padding should produce varying sizes");
 }
+
+#[test]
+fn reader_is_replaceable_only_after_the_last_frame_is_drained() {
+    let mut wire = vec![0; 7 * 3];
+    wire.extend_from_slice(&[0, 2, 2, b'a', b'b', 0, 0, b'c']);
+    let mut input = Cursor::new(wire);
+    let mut decoder = PaddingManager::new();
+    for (byte, replaceable) in [(b'a', false), (b'b', false), (b'c', true)] {
+        let mut buf = [0];
+        assert_eq!(
+            decoder.read_with_padding(&mut input, &mut buf).unwrap().0,
+            1
+        );
+        assert_eq!(buf, [byte]);
+        assert_eq!(decoder.reader_replaceable(), replaceable);
+    }
+}
+
+#[test]
+fn retry_after_would_block_resumes_the_same_frame() {
+    use std::io::{self, Read};
+
+    // Alternate one wire byte with WouldBlock at every header, payload and padding position.
+    struct Fragmented<'a> {
+        wire: &'a [u8],
+        blocked: bool,
+    }
+    impl Read for Fragmented<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.blocked = !self.blocked;
+            if self.blocked {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.wire.read(&mut buf[..1])
+        }
+    }
+    let mut input = Fragmented {
+        wire: &[0, 2, 2, b'a', b'b', 0, 0, 0, 1, 0, b'c'],
+        blocked: false,
+    };
+    let mut decoder = PaddingManager::new();
+    let mut output = Vec::new();
+    let mut buf = [0; 8];
+    loop {
+        match decoder.read_with_padding(&mut input, &mut buf) {
+            Ok((0, _)) => break,
+            Ok((n, _)) => output.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+    assert_eq!(output, b"abc");
+}

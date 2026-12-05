@@ -45,7 +45,9 @@ fn test_builder_default() {
     unsafe {
         cronet_rs::sys::load_library("libcronet.so.119").unwrap();
     }
-    let mut params = cronet_rs::engine_params::EngineParamsBuilder::new().build().unwrap();
+    let mut params = cronet_rs::engine_params::EngineParamsBuilder::new()
+        .build()
+        .unwrap();
     params.destroy();
 }
 
@@ -139,16 +141,13 @@ fn test_engine_params_double_destroy() {
 #[test]
 #[ignore = "requires libcronet shared library; set CRONET_LIB_DIR or LD_LIBRARY_PATH"]
 fn test_engine_lifecycle_dynamic() {
-    use cronet_rs::engine_params::EngineParamsBuilder;
     use cronet_rs::Engine;
+    use cronet_rs::engine_params::EngineParamsBuilder;
     unsafe {
         cronet_rs::sys::load_library("libcronet.so.119").unwrap();
     }
     let mut engine = Engine::new();
-    let mut params = EngineParamsBuilder::new()
-        .http2(true)
-        .build()
-        .unwrap();
+    let mut params = EngineParamsBuilder::new().http2(true).build().unwrap();
     engine.start_with_params(&params).unwrap();
     params.destroy();
 
@@ -169,7 +168,11 @@ fn test_engine_version_string() {
     }
     let engine = Engine::new();
     let version = engine.version();
-    assert!(version.contains("."), "version should contain dots: {}", version);
+    assert!(
+        version.contains("."),
+        "version should contain dots: {}",
+        version
+    );
 }
 
 #[test]
@@ -181,8 +184,12 @@ fn test_engine_default_user_agent() {
     }
     let engine = Engine::new();
     let ua = engine.default_user_agent();
-    assert!(!ua.is_empty(), "user agent should not be empty");
-    assert!(ua.contains("Cronet"), "user agent should contain 'Cronet': {}", ua);
+    let version = engine.version();
+    assert!(!version.is_empty());
+    assert!(
+        ua.contains(&version),
+        "expected version {version} in user agent {ua:?}"
+    );
 }
 
 #[test]

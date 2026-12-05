@@ -24,22 +24,20 @@ pub enum HttpCacheMode {
 /// Configuration for a Cronet Engine. Created via [`EngineParamsBuilder`].
 #[derive(Debug)]
 pub struct EngineParams {
-    pub(crate) raw: sys::RawEngineParams,
-    destroyed: bool,
+    pub(crate) raw: Option<sys::RawEngineParams>,
 }
 
 impl EngineParams {
     /// Create a new engine params object. Use [`EngineParamsBuilder`] for configuration.
     pub fn new() -> Self {
         let raw = unsafe { sys::Cronet_EngineParams_Create() };
-        Self { raw, destroyed: false }
+        Self { raw: Some(raw) }
     }
 
-    /// Destroy the underlying C object. Must be called to avoid memory leaks.
+    /// Destroy the underlying C object. Dropping the parameters also destroys it.
     pub fn destroy(&mut self) {
-        if !self.destroyed {
-            self.destroyed = true;
-            unsafe { sys::Cronet_EngineParams_Destroy(self.raw) }
+        if let Some(raw) = self.raw.take() {
+            unsafe { sys::Cronet_EngineParams_Destroy(raw) }
         }
     }
 
@@ -48,45 +46,59 @@ impl EngineParams {
     // ------------------------------------------------------------------
 
     pub fn set_enable_quic(&mut self, enable: bool) {
-        unsafe { sys::Cronet_EngineParams_enable_quic_set(self.raw, enable) }
+        if let Some(raw) = self.raw {
+            unsafe { sys::Cronet_EngineParams_enable_quic_set(raw, enable) }
+        }
     }
 
     pub fn set_enable_http2(&mut self, enable: bool) {
-        unsafe { sys::Cronet_EngineParams_enable_http2_set(self.raw, enable) }
+        if let Some(raw) = self.raw {
+            unsafe { sys::Cronet_EngineParams_enable_http2_set(raw, enable) }
+        }
     }
 
     pub fn set_enable_brotli(&mut self, enable: bool) {
-        unsafe { sys::Cronet_EngineParams_enable_brotli_set(self.raw, enable) }
+        if let Some(raw) = self.raw {
+            unsafe { sys::Cronet_EngineParams_enable_brotli_set(raw, enable) }
+        }
     }
 
     pub fn set_user_agent(&mut self, user_agent: &str) -> std::result::Result<(), CronetError> {
         let c = CString::new(user_agent)
             .map_err(|_| CronetError::Config("user_agent contains null".into()))?;
-        unsafe { sys::Cronet_EngineParams_user_agent_set(self.raw, c.as_ptr()) }
+        let raw = self
+            .raw
+            .ok_or_else(|| CronetError::Config("engine parameters destroyed".into()))?;
+        unsafe { sys::Cronet_EngineParams_user_agent_set(raw, c.as_ptr()) }
         Ok(())
     }
 
     pub fn set_experimental_options(&mut self, json: &str) -> std::result::Result<(), CronetError> {
         let c = CString::new(json)
             .map_err(|_| CronetError::Config("experimental options contains null".into()))?;
-        unsafe { sys::Cronet_EngineParams_experimental_options_set(self.raw, c.as_ptr()) }
+        let raw = self
+            .raw
+            .ok_or_else(|| CronetError::Config("engine parameters destroyed".into()))?;
+        unsafe { sys::Cronet_EngineParams_experimental_options_set(raw, c.as_ptr()) }
         Ok(())
     }
 
     pub fn set_http_cache_mode(&mut self, mode: HttpCacheMode) {
-        unsafe { sys::Cronet_EngineParams_http_cache_mode_set(self.raw, mode as i32) }
+        if let Some(raw) = self.raw {
+            unsafe { sys::Cronet_EngineParams_http_cache_mode_set(raw, mode as i32) }
+        }
     }
 
     pub fn set_http_cache_max_size(&mut self, max_size: i64) {
-        unsafe { sys::Cronet_EngineParams_http_cache_max_size_set(self.raw, max_size) }
+        if let Some(raw) = self.raw {
+            unsafe { sys::Cronet_EngineParams_http_cache_max_size_set(raw, max_size) }
+        }
     }
 }
 
 impl Drop for EngineParams {
     fn drop(&mut self) {
-        if !self.destroyed {
-            self.destroy();
-        }
+        self.destroy();
     }
 }
 
@@ -175,6 +187,6 @@ mod tests {
     #[ignore = "requires libcronet shared library"]
     fn test_builder_defaults() {
         let params = EngineParamsBuilder::new().build().unwrap();
-        assert!(!params.destroyed);
+        assert!(params.raw.is_some());
     }
 }

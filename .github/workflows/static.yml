@@ -79,6 +79,11 @@ jobs:
         run: |
           cargo test --workspace --locked --target ${{ matrix.target }} --features static-link,download-static --lib -- --include-ignored
           cargo test -p cronet-sys --locked --target ${{ matrix.target }} --features static-link,download-static --test build_target
+      - name: Test HTTP/2 and HTTP/3 tunnel lifecycles (static)
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.crt != 'static'
+        run: |
+          node tests/fixtures/tunnel-loopback.mjs --target ${{ matrix.target }} --features static-link,download-static
+          pipx run --path tests/fixtures/tunnel-http3.py --target ${{ matrix.target }} --features static-link,download-static
       - name: Reject an incorrect download checksum
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:

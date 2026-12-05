@@ -9,12 +9,38 @@ use crate::bidirectional::{BidirectionalConn, ReadHalf, StreamCancel, WriteHalf}
 use crate::error::CronetError;
 use crate::padding::PaddingManager;
 
+enum Handshake {
+    AwaitingHeaders,
+    Accepted,
+    Rejected(u16),
+}
+
+impl Handshake {
+    fn resolve(
+        &mut self,
+        receive: impl FnOnce() -> Result<u16, CronetError>,
+    ) -> Result<u16, CronetError> {
+        let status = match *self {
+            Self::Accepted => return Ok(200),
+            Self::Rejected(status) => return Err(CronetError::BadStatus(status.to_string())),
+            Self::AwaitingHeaders => receive()?,
+        };
+        if status == 200 {
+            *self = Self::Accepted;
+            log::debug!("handshake succeeded with status 200");
+            Ok(status)
+        } else {
+            *self = Self::Rejected(status);
+            Err(CronetError::BadStatus(status.to_string()))
+        }
+    }
+}
+
 /// The NaiveConn interface: a TCP-like connection over Cronet with padding.
 pub struct NaiveConn {
     inner: BidirectionalConn,
     padding: PaddingManager,
-    handshake_done: bool,
-    handshake_status: Option<u16>,
+    handshake: Handshake,
 }
 
 impl NaiveConn {
@@ -31,10 +57,7 @@ impl NaiveConn {
     pub fn into_split(
         mut self,
     ) -> std::result::Result<(NaiveReadHalf, NaiveWriteHalf, StreamCancel), CronetError> {
-        let status = self.handshake()?;
-        if status != 200 {
-            return Err(CronetError::BadStatus(status.to_string()));
-        }
+        self.handshake()?;
         let Self { inner, padding, .. } = self;
         let (reader, writer, cancel) = inner.into_split();
         Ok((
@@ -53,35 +76,20 @@ impl NaiveConn {
         Self {
             inner,
             padding: PaddingManager::new(),
-            handshake_done: false,
-            handshake_status: None,
+            handshake: Handshake::AwaitingHeaders,
         }
     }
 
     /// Perform the handshake by waiting for response headers.
-    /// Returns the HTTP status code.
+    /// Returns 200 on acceptance. A rejection is cached for subsequent I/O.
     pub fn handshake(&mut self) -> std::result::Result<u16, CronetError> {
-        if self.handshake_done {
-            return self
-                .handshake_status
-                .ok_or(CronetError::Config("handshake already done".into()));
-        }
-
-        let headers = self.inner.wait_for_headers()?;
-        let status: u16 = headers
-            .get(":status")
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| CronetError::BadStatus("missing :status header".into()))?;
-
-        self.handshake_done = true;
-        self.handshake_status = Some(status);
-
-        if status != 200 {
-            return Err(CronetError::BadStatus(format!("{}", status)));
-        }
-
-        log::debug!("handshake succeeded with status 200");
-        Ok(status)
+        self.handshake.resolve(|| {
+            self.inner
+                .wait_for_headers()?
+                .get(":status")
+                .and_then(|status| status.parse().ok())
+                .ok_or_else(|| CronetError::BadStatus("missing :status header".into()))
+        })
     }
 
     /// Generate a random padding header value (string form for HTTP headers).
@@ -141,10 +149,7 @@ impl Write for NaiveWriteHalf {
 
 impl Read for NaiveConn {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if !self.handshake_done {
-            self.handshake()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        }
+        self.handshake().map_err(std::io::Error::other)?;
         self.padding
             .read_with_padding(&mut self.inner, buf)
             .map(|r| r.0)
@@ -153,10 +158,7 @@ impl Read for NaiveConn {
 
 impl Write for NaiveConn {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if !self.handshake_done {
-            self.handshake()
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-        }
+        self.handshake().map_err(std::io::Error::other)?;
         self.padding.write_with_padding(&mut self.inner, buf)
     }
 
@@ -167,3 +169,29 @@ impl Write for NaiveConn {
 }
 
 // Dropping the inner connection cancels and destroys its native stream.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_header_wait_then_reuse_the_decision() {
+        for status in [200, 407] {
+            let mut handshake = Handshake::AwaitingHeaders;
+            assert!(
+                handshake
+                    .resolve(|| Err(CronetError::ConnectionClosed))
+                    .is_err()
+            );
+            let first = handshake.resolve(|| Ok(status));
+            let cached = handshake.resolve(|| panic!("already received headers"));
+            for result in [first, cached] {
+                if status == 200 {
+                    assert_eq!(result.unwrap(), 200);
+                } else {
+                    assert!(matches!(result, Err(CronetError::BadStatus(s)) if s == "407"));
+                }
+            }
+        }
+    }
+}

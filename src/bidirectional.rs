@@ -13,7 +13,7 @@
 //! We satisfy that with:
 //! - a single **`'static` callback table** ([`CALLBACKS`]) of `extern "C"`
 //!   trampolines — its address is valid forever;
-//! - a per-stream [`Shared`] state behind an `Arc`. One `Arc` ref is handed to
+//! - a per-stream [`Shared`] state behind an `Arc`. On start, one `Arc` ref is handed to
 //!   the C side via the stream `annotation` ([`Arc::into_raw`]); the terminal
 //!   callback (`on_succeeded`/`on_failed`/`on_canceled`) reclaims it. Because the
 //!   C side holds a strong ref until a terminal event, the state can never be
@@ -97,42 +97,71 @@ enum Terminal {
     Canceled,
 }
 
-/// Mutable state guarded by `Shared::mutex`.
+#[derive(Clone, Copy)]
+enum CallbackState {
+    Open,
+    CancelRequested,
+    Finished(Terminal),
+}
+
+impl CallbackState {
+    fn outcome(self) -> Option<Terminal> {
+        match self {
+            Self::Finished(result) => Some(result),
+            Self::Open | Self::CancelRequested => None,
+        }
+    }
+}
+
+/// Each direction has one caller and one outstanding native buffer at most.
+#[derive(Clone, Copy)]
+enum Operation<T> {
+    Idle,
+    Pending,
+    Completed(T),
+    Ended,
+}
+
+impl<T: Copy> Operation<T> {
+    // A completion can arrive immediately before the terminal callback. Deliver
+    // its bytes first, even if both callbacks ran before the caller woke up.
+    fn result(&mut self, terminal: Option<Terminal>, success: T) -> Option<Result<T, CronetError>> {
+        let result = match *self {
+            Self::Completed(value) => Ok(value),
+            _ => match terminal? {
+                Terminal::Succeeded => Ok(success),
+                other => Err(terminal_to_err(other)),
+            },
+        };
+        *self = Self::Idle;
+        Some(result)
+    }
+}
+
 struct Inner {
-    ready: bool,
     headers: Option<HashMap<String, String>>,
-    negotiated_protocol: String,
-    trailers: Option<HashMap<String, String>>,
-    /// Set when an `on_read_completed` arrives; `last_read` carries its count.
-    read_completed: bool,
-    last_read: i32,
-    /// Set when an `on_write_completed` arrives.
-    write_completed: bool,
-    terminal: Option<Terminal>,
-    /// Optional user observer, invoked (outside the lock) after state updates.
-    user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>,
+    read: Operation<i32>,
+    write: Operation<()>,
+    callbacks: CallbackState,
 }
 
 /// State shared between the Rust side and the C callbacks for one stream.
 struct Shared {
     mutex: Mutex<Inner>,
     cond: Condvar,
+    user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>,
 }
 
 impl Shared {
     fn new(user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>) -> Self {
         Self {
             mutex: Mutex::new(Inner {
-                ready: false,
                 headers: None,
-                negotiated_protocol: String::new(),
-                trailers: None,
-                read_completed: false,
-                last_read: 0,
-                write_completed: false,
-                terminal: None,
-                user_cb,
+                read: Operation::Idle,
+                write: Operation::Idle,
+                callbacks: CallbackState::Open,
             }),
+            user_cb,
             cond: Condvar::new(),
         }
     }
@@ -199,21 +228,9 @@ unsafe fn headers_to_map(
     map
 }
 
-/// Take a clone of the user callback under the lock so it can be invoked after
-/// the guard is released (avoids re-entrancy deadlocks).
-fn take_user_cb(inner: &Inner) -> Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>> {
-    inner.user_cb.clone()
-}
-
 extern "C" fn on_stream_ready(stream: sys::RawBidirectionalStream) {
     let sh = unsafe { shared(stream) };
-    let cb = {
-        let mut g = sh.mutex.lock().unwrap();
-        g.ready = true;
-        take_user_cb(&g)
-    };
-    sh.cond.notify_all();
-    if let Some(cb) = cb {
+    if let Some(cb) = &sh.user_cb {
         cb.lock().unwrap().on_stream_ready(stream.0 as u64);
     }
 }
@@ -226,14 +243,9 @@ extern "C" fn on_response_headers_received(
     let map = unsafe { headers_to_map(headers) };
     let proto = unsafe { cstr(negotiated_protocol) };
     let sh = unsafe { shared(stream) };
-    let cb = {
-        let mut g = sh.mutex.lock().unwrap();
-        g.headers = Some(map.clone());
-        g.negotiated_protocol = proto.clone();
-        take_user_cb(&g)
-    };
+    sh.mutex.lock().unwrap().headers = Some(map.clone());
     sh.cond.notify_all();
-    if let Some(cb) = cb {
+    if let Some(cb) = &sh.user_cb {
         cb.lock()
             .unwrap()
             .on_response_headers_received(stream.0 as u64, map, proto);
@@ -248,27 +260,20 @@ extern "C" fn on_read_completed(
     // `_data` aliases the buffer we handed to bidirectional_stream_read(); the
     // bytes are already in it. We only need the count.
     let sh = unsafe { shared(stream) };
-    let cb = {
-        let mut g = sh.mutex.lock().unwrap();
-        g.last_read = bytes_read;
-        g.read_completed = true;
-        take_user_cb(&g)
-    };
+    sh.mutex.lock().unwrap().read = Operation::Completed(bytes_read);
     sh.cond.notify_all();
-    if let Some(cb) = cb {
-        cb.lock().unwrap().on_read_completed(stream.0 as u64, bytes_read);
+    if let Some(cb) = &sh.user_cb {
+        cb.lock()
+            .unwrap()
+            .on_read_completed(stream.0 as u64, bytes_read);
     }
 }
 
 extern "C" fn on_write_completed(stream: sys::RawBidirectionalStream, _data: *const c_char) {
     let sh = unsafe { shared(stream) };
-    let cb = {
-        let mut g = sh.mutex.lock().unwrap();
-        g.write_completed = true;
-        take_user_cb(&g)
-    };
+    sh.mutex.lock().unwrap().write = Operation::Completed(());
     sh.cond.notify_all();
-    if let Some(cb) = cb {
+    if let Some(cb) = &sh.user_cb {
         cb.lock().unwrap().on_write_completed(stream.0 as u64);
     }
 }
@@ -279,13 +284,7 @@ extern "C" fn on_response_trailers_received(
 ) {
     let map = unsafe { headers_to_map(trailers) };
     let sh = unsafe { shared(stream) };
-    let cb = {
-        let mut g = sh.mutex.lock().unwrap();
-        g.trailers = Some(map.clone());
-        take_user_cb(&g)
-    };
-    sh.cond.notify_all();
-    if let Some(cb) = cb {
+    if let Some(cb) = &sh.user_cb {
         cb.lock()
             .unwrap()
             .on_response_trailers_received(stream.0 as u64, map);
@@ -296,20 +295,12 @@ extern "C" fn on_response_trailers_received(
 /// waiter, forward to the observer, then reclaim the C side's `Arc` ref.
 fn finish(stream: sys::RawBidirectionalStream, outcome: Terminal) {
     let ptr = shared_ptr(stream);
-    let cb = {
-        let sh = unsafe { &*ptr };
-        let cb = {
-            let mut g = sh.mutex.lock().unwrap();
-            // Only the first terminal event counts.
-            if g.terminal.is_none() {
-                g.terminal = Some(outcome);
-            }
-            take_user_cb(&g)
-        };
-        sh.cond.notify_all();
-        cb
-    };
-    if let Some(cb) = cb {
+    // Start transfers this strong reference before the native call can post
+    // any callbacks. The native API delivers exactly one terminal callback.
+    let sh = unsafe { Arc::from_raw(ptr) };
+    sh.mutex.lock().unwrap().callbacks = CallbackState::Finished(outcome);
+    sh.cond.notify_all();
+    if let Some(cb) = &sh.user_cb {
         let mut guard = cb.lock().unwrap();
         match outcome {
             Terminal::Succeeded => guard.on_succeeded(stream.0 as u64),
@@ -317,9 +308,6 @@ fn finish(stream: sys::RawBidirectionalStream, outcome: Terminal) {
             Terminal::Canceled => guard.on_canceled(stream.0 as u64),
         }
     }
-    // Balance the Arc::into_raw() done at creation. After a terminal event the C
-    // library makes no further callbacks, so dropping this ref is safe.
-    unsafe { drop(Arc::from_raw(ptr)) };
 }
 
 extern "C" fn on_succeeded(stream: sys::RawBidirectionalStream) {
@@ -350,12 +338,27 @@ static CALLBACKS: sys::RawBidirectionalStreamCallback = sys::RawBidirectionalStr
 // BidirectionalStream
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+enum StreamHandle {
+    Created(sys::RawBidirectionalStream),
+    Started(sys::RawBidirectionalStream),
+    Destroyed,
+}
+
+impl StreamHandle {
+    fn started(self) -> Result<sys::RawBidirectionalStream, CronetError> {
+        match self {
+            Self::Started(raw) => Ok(raw),
+            Self::Created(_) => Err(CronetError::Config("stream not started".into())),
+            Self::Destroyed => Err(CronetError::ConnectionClosed),
+        }
+    }
+}
+
 /// A bidirectional stream over HTTP/2 or QUIC.
 pub struct BidirectionalStream {
-    pub(crate) raw: sys::RawBidirectionalStream,
+    handle: StreamHandle,
     shared: Arc<Shared>,
-    started: bool,
-    destroyed: bool,
 }
 
 impl BidirectionalStream {
@@ -364,15 +367,11 @@ impl BidirectionalStream {
         user_cb: Option<Arc<Mutex<dyn BidirectionalStreamCallback + Send>>>,
     ) -> Self {
         let shared = Arc::new(Shared::new(user_cb));
-        // Hand one strong ref to the C side as the stream annotation. It is
-        // reclaimed by the terminal callback (see `finish`).
-        let annotation = Arc::into_raw(Arc::clone(&shared)) as usize;
+        let annotation = Arc::as_ptr(&shared) as usize;
         let raw = unsafe { sys::bidirectional_stream_create(raw_engine, annotation, &CALLBACKS) };
         Self {
-            raw,
+            handle: StreamHandle::Created(raw),
             shared,
-            started: false,
-            destroyed: false,
         }
     }
 
@@ -385,6 +384,13 @@ impl BidirectionalStream {
         priority: i32,
         end_of_stream: bool,
     ) -> std::result::Result<(), CronetError> {
+        let raw = match self.handle {
+            StreamHandle::Created(raw) => raw,
+            StreamHandle::Started(_) => {
+                return Err(CronetError::Config("stream already started".into()));
+            }
+            StreamHandle::Destroyed => return Err(CronetError::ConnectionClosed),
+        };
         let c_method =
             CString::new(method).map_err(|_| CronetError::Config("method contains null".into()))?;
         let c_url =
@@ -419,9 +425,12 @@ impl BidirectionalStream {
             &header_array as *const _
         };
 
+        // A rejected start posts no callbacks. Only an accepted start leaves
+        // the annotation reference with the network thread.
+        let annotation = Arc::into_raw(self.shared.clone());
         let result = unsafe {
             sys::bidirectional_stream_start(
-                self.raw,
+                raw,
                 c_url.as_ptr(),
                 priority,
                 c_method.as_ptr(),
@@ -430,9 +439,13 @@ impl BidirectionalStream {
             )
         };
         if result != 0 {
+            unsafe { drop(Arc::from_raw(annotation)) };
             return Err(CronetError::Net(NetError(result)));
         }
-        self.started = true;
+        if end_of_stream {
+            self.shared.mutex.lock().unwrap().write = Operation::Ended;
+        }
+        self.handle = StreamHandle::Started(raw);
         Ok(())
     }
 
@@ -442,13 +455,14 @@ impl BidirectionalStream {
         &self,
         timeout: Duration,
     ) -> std::result::Result<HashMap<String, String>, CronetError> {
+        self.handle.started()?;
         let deadline = Instant::now() + timeout;
         let mut g = self.shared.mutex.lock().unwrap();
         loop {
             if let Some(h) = &g.headers {
                 return Ok(h.clone());
             }
-            if let Some(t) = g.terminal {
+            if let Some(t) = g.callbacks.outcome() {
                 return Err(terminal_to_err(t));
             }
             let now = Instant::now();
@@ -472,40 +486,35 @@ impl BidirectionalStream {
     // Called by the unique read half after splitting. The independent write
     // half may wait for its completion concurrently.
     fn read_shared(&self, buf: &mut [u8]) -> std::result::Result<i32, CronetError> {
-        {
-            let g = self.shared.mutex.lock().unwrap();
-            match g.terminal {
-                Some(Terminal::Succeeded) => return Ok(0),
-                Some(t) => return Err(terminal_to_err(t)),
-                None => {}
-            }
-        }
-        if buf.is_empty() {
-            return Ok(0);
-        }
-
-        // Arm: clear the previous completion flag before issuing the read.
+        let raw = self.handle.started()?;
         {
             let mut g = self.shared.mutex.lock().unwrap();
-            g.read_completed = false;
-            g.last_read = 0;
+            match g.callbacks.outcome() {
+                Some(Terminal::Succeeded) => return Ok(0),
+                Some(t) => return Err(terminal_to_err(t)),
+                None if buf.is_empty() || matches!(g.read, Operation::Ended) => return Ok(0),
+                None => g.read = Operation::Pending,
+            }
         }
 
         let len = buf.len() as i32;
-        let rc = unsafe { sys::bidirectional_stream_read(self.raw, buf.as_mut_ptr(), len) };
-        if rc < 0 {
-            return Err(CronetError::Net(NetError(rc)));
-        }
-
+        let rc = unsafe { sys::bidirectional_stream_read(raw, buf.as_mut_ptr(), len) };
         let mut g = self.shared.mutex.lock().unwrap();
+        if rc <= 0 {
+            g.read = Operation::Idle;
+            return if rc < 0 {
+                Err(CronetError::Net(NetError(rc)))
+            } else {
+                Err(CronetError::Config("native stream rejected read".into()))
+            };
+        }
         loop {
-            if g.read_completed {
-                return Ok(g.last_read);
-            }
-            match g.terminal {
-                Some(Terminal::Succeeded) => return Ok(0),
-                Some(t) => return Err(terminal_to_err(t)),
-                None => {}
+            let terminal = g.callbacks.outcome();
+            if let Some(result) = g.read.result(terminal, 0) {
+                if matches!(result, Ok(0)) {
+                    g.read = Operation::Ended;
+                }
+                return result;
             }
             // Idle tunnels are valid. Cancellation wakes this wait and the
             // terminal callback guarantees Cronet no longer owns `buf`.
@@ -527,16 +536,16 @@ impl BidirectionalStream {
         buf: &[u8],
         end_of_stream: bool,
     ) -> std::result::Result<i32, CronetError> {
-        {
-            let g = self.shared.mutex.lock().unwrap();
-            if let Some(t) = g.terminal {
-                return Err(terminal_to_err(t));
-            }
-        }
-
+        let raw = self.handle.started()?;
         {
             let mut g = self.shared.mutex.lock().unwrap();
-            g.write_completed = false;
+            if let Some(t) = g.callbacks.outcome() {
+                return Err(terminal_to_err(t));
+            }
+            if matches!(g.write, Operation::Ended) {
+                return Err(CronetError::ConnectionClosed);
+            }
+            g.write = Operation::Pending;
         }
 
         let len = buf.len() as i32;
@@ -548,26 +557,24 @@ impl BidirectionalStream {
         } else {
             buf.as_ptr()
         };
-        let rc = unsafe { sys::bidirectional_stream_write(self.raw, data, len, end_of_stream) };
-        if rc < 0 {
-            return Err(CronetError::Net(NetError(rc)));
-        }
-        if rc == 0 {
-            // The C API returns false for a rejected write and does not issue
-            // a completion callback. Waiting here would hang until timeout.
-            return Err(CronetError::Config("native stream rejected write".into()));
-        }
-
-        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let rc = unsafe { sys::bidirectional_stream_write(raw, data, len, end_of_stream) };
         let mut g = self.shared.mutex.lock().unwrap();
+        if rc <= 0 {
+            g.write = Operation::Idle;
+            return if rc < 0 {
+                Err(CronetError::Net(NetError(rc)))
+            } else {
+                Err(CronetError::Config("native stream rejected write".into()))
+            };
+        }
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
         loop {
-            if g.write_completed {
-                return Ok(buf.len() as i32);
-            }
-            match g.terminal {
-                Some(Terminal::Succeeded) => return Ok(buf.len() as i32),
-                Some(t) => return Err(terminal_to_err(t)),
-                None => {}
+            let terminal = g.callbacks.outcome();
+            if let Some(result) = g.write.result(terminal, ()) {
+                if end_of_stream && result.is_ok() {
+                    g.write = Operation::Ended;
+                }
+                return result.map(|()| len);
             }
             let now = Instant::now();
             if now >= deadline {
@@ -577,9 +584,10 @@ impl BidirectionalStream {
                 drop(g);
                 self.cancel();
                 g = self.shared.mutex.lock().unwrap();
-                while g.terminal.is_none() && !g.write_completed {
+                while g.callbacks.outcome().is_none() && matches!(g.write, Operation::Pending) {
                     g = self.shared.cond.wait(g).unwrap();
                 }
+                g.write = Operation::Idle;
                 return Err(CronetError::Config("timed out waiting for write".into()));
             }
             let (ng, _) = self.shared.cond.wait_timeout(g, deadline - now).unwrap();
@@ -589,24 +597,32 @@ impl BidirectionalStream {
 
     /// Flush pending writes.
     pub fn flush(&self) {
-        unsafe { sys::bidirectional_stream_flush(self.raw) }
+        if let StreamHandle::Started(raw) = self.handle {
+            unsafe { sys::bidirectional_stream_flush(raw) }
+        }
     }
 
     /// Cancel the stream.
     pub fn cancel(&self) {
-        unsafe { sys::bidirectional_stream_cancel(self.raw) }
+        if let StreamHandle::Started(raw) = self.handle {
+            self.request_cancel(raw);
+        }
     }
 
-    /// Whether a terminal event has been observed.
-    fn is_terminal(&self) -> bool {
-        self.shared.mutex.lock().unwrap().terminal.is_some()
+    fn request_cancel(&self, raw: sys::RawBidirectionalStream) {
+        let mut state = self.shared.mutex.lock().unwrap();
+        if matches!(state.callbacks, CallbackState::Open) {
+            state.callbacks = CallbackState::CancelRequested;
+            drop(state);
+            unsafe { sys::bidirectional_stream_cancel(raw) };
+        }
     }
 
     /// Wait (best-effort) for any terminal event, up to `timeout`.
     fn wait_terminal(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut g = self.shared.mutex.lock().unwrap();
-        while g.terminal.is_none() {
+        while g.callbacks.outcome().is_none() {
             let now = Instant::now();
             if now >= deadline {
                 return false;
@@ -619,20 +635,16 @@ impl BidirectionalStream {
 
     /// Destroy the stream.
     pub fn destroy(&mut self) {
-        if self.destroyed {
-            return;
-        }
-        self.destroyed = true;
-
-        // If still in flight, cancel and give the network thread a moment to
-        // deliver the terminal callback (which reclaims the C-side Arc ref).
-        if self.started && !self.is_terminal() {
-            unsafe { sys::bidirectional_stream_cancel(self.raw) };
-            let _ = self.wait_terminal(Duration::from_secs(2));
-        }
-        unsafe {
-            sys::bidirectional_stream_destroy(self.raw);
-        }
+        let raw = match std::mem::replace(&mut self.handle, StreamHandle::Destroyed) {
+            StreamHandle::Destroyed => return,
+            StreamHandle::Created(raw) => raw,
+            StreamHandle::Started(raw) => {
+                self.request_cancel(raw);
+                let _ = self.wait_terminal(Duration::from_secs(2));
+                raw
+            }
+        };
+        unsafe { sys::bidirectional_stream_destroy(raw) };
     }
 }
 
@@ -653,21 +665,27 @@ unsafe impl Sync for BidirectionalStream {}
 
 /// The unique reader of a split bidirectional stream.
 pub struct ReadHalf(Arc<BidirectionalStream>);
+
 /// The unique writer of a split bidirectional stream.
 pub struct WriteHalf {
     stream: Arc<BidirectionalStream>,
-    shutdown: bool,
 }
 
 impl WriteHalf {
+    fn end_stream_sent(&self) -> bool {
+        matches!(
+            self.stream.shared.mutex.lock().unwrap().write,
+            Operation::Ended
+        )
+    }
+
     /// Send END_STREAM after all preceding writes, preserving the read half.
     /// Repeated successful shutdowns are harmless; later writes fail.
     pub fn shutdown(&mut self) -> std::io::Result<()> {
-        if !self.shutdown {
+        if !self.end_stream_sent() {
             self.stream
                 .write_shared(&[], true)
                 .map_err(std::io::Error::other)?;
-            self.shutdown = true;
         }
         Ok(())
     }
@@ -695,7 +713,7 @@ impl Read for ReadHalf {
 
 impl Write for WriteHalf {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.shutdown {
+        if self.end_stream_sent() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "write half is shut down",
@@ -710,7 +728,7 @@ impl Write for WriteHalf {
             .map_err(std::io::Error::other)
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        if !self.shutdown {
+        if !self.end_stream_sent() {
             self.stream.flush();
         }
         Ok(())
@@ -721,12 +739,18 @@ impl Write for WriteHalf {
 // BidirectionalConn
 // ---------------------------------------------------------------------------
 
+#[derive(PartialEq, Eq)]
+enum ConnectionState {
+    Open,
+    Closed,
+}
+
 /// A connection-oriented wrapper around `BidirectionalStream`.
 ///
 /// Implements `Read` and `Write` for use as an I/O stream.
 pub struct BidirectionalConn {
     stream: Arc<BidirectionalStream>,
-    closed: bool,
+    state: ConnectionState,
 }
 
 impl BidirectionalConn {
@@ -740,7 +764,6 @@ impl BidirectionalConn {
             ReadHalf(stream.clone()),
             WriteHalf {
                 stream: stream.clone(),
-                shutdown: false,
             },
             StreamCancel(stream),
         )
@@ -748,7 +771,7 @@ impl BidirectionalConn {
     pub fn new(stream_engine: &BidirectionalStreamEngine) -> Self {
         Self {
             stream: Arc::new(BidirectionalStream::new(stream_engine.raw, None)),
-            closed: false,
+            state: ConnectionState::Open,
         }
     }
 
@@ -761,6 +784,9 @@ impl BidirectionalConn {
         priority: i32,
         end_of_stream: bool,
     ) -> std::result::Result<(), CronetError> {
+        if self.state == ConnectionState::Closed {
+            return Err(CronetError::ConnectionClosed);
+        }
         Arc::get_mut(&mut self.stream)
             .ok_or_else(|| CronetError::Config("cannot start a shared stream".into()))?
             .start(method, url, headers, priority, end_of_stream)
@@ -775,8 +801,8 @@ impl BidirectionalConn {
 
     /// Close the connection.
     pub fn close(&mut self) -> std::result::Result<(), CronetError> {
-        if !self.closed {
-            self.closed = true;
+        if self.state == ConnectionState::Open {
+            self.state = ConnectionState::Closed;
             self.stream.cancel();
         }
         Ok(())
@@ -790,7 +816,7 @@ impl BidirectionalConn {
 
 impl Read for BidirectionalConn {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.closed {
+        if self.state == ConnectionState::Closed {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
                 "connection closed",
@@ -807,7 +833,7 @@ impl Read for BidirectionalConn {
 
 impl Write for BidirectionalConn {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.closed {
+        if self.state == ConnectionState::Closed {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionAborted,
                 "connection closed",
@@ -827,3 +853,28 @@ impl Write for BidirectionalConn {
 
 // BidirectionalStream owns cancellation and destruction, including when this
 // wrapper is dropped without an explicit close().
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deliver_completed_read_before_the_terminal_event() {
+        let mut read = Operation::Completed(7);
+        let terminal = Some(Terminal::Failed(-2));
+        assert_eq!(read.result(terminal, 0).unwrap().unwrap(), 7);
+        assert!(matches!(
+            read.result(terminal, 0),
+            Some(Err(CronetError::Net(NetError(-2))))
+        ));
+        let mut pending = Operation::Pending;
+        assert!(pending.result(None, 0).is_none());
+        assert_eq!(
+            pending
+                .result(Some(Terminal::Succeeded), 0)
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
+}
