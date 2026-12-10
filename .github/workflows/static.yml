@@ -11,6 +11,18 @@ permissions:
   contents: read
 
 jobs:
+  ios-device:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Link the engine against the verified iOS device archive
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: cargo build --locked --target aarch64-apple-ios --features static-link,download-static --example engine_basic
+
   static:
     strategy:
       fail-fast: false

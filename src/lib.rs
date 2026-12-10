@@ -33,7 +33,7 @@
 //! `download-static` only fetches an archive when the static backend is selected, so
 //! enabling `dynamic` always skips the download. The legacy `download` feature retains its
 //! download behavior for either backend.
-//! Downloads use the fixed `v154.0.8037.49` release with pinned SHA-256
+//! Downloads use the fixed `v154.0.8037.49-2` release with pinned SHA-256
 //! checksums. Cronet's private BoringSSL symbols are isolated from other TLS libraries.
 //!
 //! **Apple targets link statically by default**; `dynamic` there needs a shared library.

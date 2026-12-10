@@ -82,4 +82,4 @@ Linux, Windows, and Android load a shared library by default. Apple targets link
 cargo add libcronet@0.2.0 --features static-link,download-static
 ```
 
-If both `dynamic` and `static-link` are enabled, `dynamic` wins. Windows static builds require MSVC, and Android static builds require the NDK target linker. The iOS and tvOS prebuilts are static archives. For manual setup, see the [native library guide](cronet-sys/README.md) and the [matching prebuilt libraries](https://github.com/rust-proxy/cronet-binaries/releases/tag/v154.0.8037.49).
+If both `dynamic` and `static-link` are enabled, `dynamic` wins. Windows static builds require MSVC, and Android static builds require the NDK target linker. The iOS and tvOS prebuilts are static archives. For manual setup, see the [native library guide](cronet-sys/README.md) and the [matching prebuilt libraries](https://github.com/rust-proxy/cronet-binaries/releases/tag/v154.0.8037.49-2).

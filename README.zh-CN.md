@@ -82,4 +82,4 @@ Linux、Windows 和 Android 默认在运行时加载动态库，Apple 平台默�
 cargo add libcronet@0.2.0 --features static-link,download-static
 ```
 
-同时启用 `dynamic` 和 `static-link` 时，`dynamic` 优先。Windows 静态构建需要 MSVC，Android 静态构建需要 NDK 的目标平台链接器。iOS 和 tvOS 提供的预编译产物均为静态库。如需手动指定原生库，请参阅[原生库指南](cronet-sys/README.md)和[对应版本的预编译产物](https://github.com/rust-proxy/cronet-binaries/releases/tag/v154.0.8037.49)。
+同时启用 `dynamic` 和 `static-link` 时，`dynamic` 优先。Windows 静态构建需要 MSVC，Android 静态构建需要 NDK 的目标平台链接器。iOS 和 tvOS 提供的预编译产物均为静态库。如需手动指定原生库，请参阅[原生库指南](cronet-sys/README.md)和[对应版本的预编译产物](https://github.com/rust-proxy/cronet-binaries/releases/tag/v154.0.8037.49-2)。
