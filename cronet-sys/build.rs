@@ -231,9 +231,70 @@ fn maybe_download(static_link: bool) -> Option<PathBuf> {
 }
 
 #[cfg(any(feature = "download", feature = "download-static"))]
-fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
+fn download_once(url: &str) -> Result<Vec<u8>, build_target::DownloadAttemptError> {
     use std::io::Read;
 
+    // Build a fresh agent per attempt so retries do not reuse a stale pooled connection.
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
+        .redirects(10)
+        .timeout(std::time::Duration::from_secs(120))
+        .build();
+
+    let resp = match agent.get(url).call() {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(status, resp)) => {
+            let retry_after = build_target::parse_retry_after(resp.header("Retry-After"));
+            let message = format!("HTTP {status} {}", resp.status_text());
+            return Err(if build_target::is_retryable_status(status) {
+                build_target::DownloadAttemptError::Retryable {
+                    message,
+                    retry_after,
+                }
+            } else {
+                build_target::DownloadAttemptError::Fatal(message)
+            });
+        }
+        Err(ureq::Error::Transport(err)) => {
+            return Err(build_target::DownloadAttemptError::Retryable {
+                message: err.to_string(),
+                retry_after: None,
+            });
+        }
+    };
+
+    let expected_len = if resp.header("Content-Encoding").is_none() {
+        resp.header("Content-Length")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    } else {
+        None
+    };
+
+    let mut bytes = Vec::new();
+    resp.into_reader().read_to_end(&mut bytes).map_err(|err| {
+        build_target::DownloadAttemptError::Retryable {
+            message: format!("reading response body failed: {err}"),
+            retry_after: None,
+        }
+    })?;
+
+    if let Some(expected_len) = expected_len
+        && bytes.len() as u64 != expected_len
+    {
+        return Err(build_target::DownloadAttemptError::Retryable {
+            message: format!(
+                "truncated response body: received {} of {expected_len} bytes",
+                bytes.len()
+            ),
+            retry_after: None,
+        });
+    }
+
+    Ok(bytes)
+}
+
+#[cfg(any(feature = "download", feature = "download-static"))]
+fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
     let tag = env::var("CRONET_DOWNLOAD_TAG").unwrap_or_else(|_| "v154.0.8037.49-2".to_string());
 
     // Determine the expected checksum: pinned table first, env override second.
@@ -265,20 +326,21 @@ fn download_asset(asset: &str, checksum_env: &str) -> PathBuf {
     let url = format!("{RELEASE_BASE}/{tag}/{asset}");
     println!("cargo:warning=libcronet-sys: downloading {url}");
 
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(true)
-        .redirects(10)
-        .timeout(std::time::Duration::from_secs(120))
-        .build();
-    let resp = agent
-        .get(&url)
-        .call()
-        .unwrap_or_else(|e| panic!("libcronet-sys: download of {url} failed: {e}"));
-
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .read_to_end(&mut bytes)
-        .unwrap_or_else(|e| panic!("libcronet-sys: reading {url} failed: {e}"));
+    let bytes = build_target::retry_download(
+        build_target::DOWNLOAD_MAX_ATTEMPTS,
+        |_| download_once(&url),
+        |attempt, max_attempts, err, delay| {
+            println!(
+                "cargo:warning=libcronet-sys: download of {url} failed \
+                 (attempt {attempt}/{max_attempts}): {err}; retrying in {}s",
+                delay.as_secs()
+            );
+        },
+        std::thread::sleep,
+    )
+    .unwrap_or_else(|(attempts, err)| {
+        panic!("libcronet-sys: download of {url} failed after {attempts} attempt(s): {err}")
+    });
 
     let got = sha256_hex(&bytes);
     assert_eq!(
